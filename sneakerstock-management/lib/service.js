@@ -1,0 +1,652 @@
+// All the app's data logic. Every exported function takes the database first; main.js calls them
+// over IPC (names starting with "_" are internal). No Electron here, so all of it is tested in test/run.js.
+'use strict';
+const C = require('./calc');
+
+const now = () => new Date().toISOString();
+const notices = [];
+const notice = (title, body, nav) => notices.push({ title, body, nav });
+function drainNotices() { return notices.splice(0); }
+class UserError extends Error {}
+const fail = (msg) => { throw new UserError(msg); };
+const money = (v, label, { required = false, allowNeg = false } = {}) => {
+  const h = typeof v === 'number' && Number.isInteger(v) ? v : C.parseMoney(v);
+  if (h == null) { if (required) fail(`Vyplň: ${label}.`); return null; }
+  if (isNaN(h)) fail(`${label}: „${v}“ není platná částka.`);
+  if (!allowNeg && h < 0) fail(`${label} nemůže být záporná.`);
+  return h;
+};
+const txt = (v) => { const s = String(v ?? '').trim(); return s || null; };
+const day = (v, label, required = false) => {
+  const s = txt(v); if (!s) { if (required) fail(`Vyplň: ${label}.`); return null; }
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(s) || isNaN(Date.parse(s))) fail(`${label}: neplatné datum.`);
+  return s;
+};
+const ids = (list) => [...new Set((Array.isArray(list) ? list : [list]).map(Number).filter(Boolean))];
+const qmarks = (n) => Array(n).fill('?').join(',');
+
+function log(db, kind, text, ref) { db.run('INSERT INTO activity (at, kind, text, ref) VALUES (?,?,?,?)', now(), kind, text, ref || null); }
+
+// ---------- first start ----------
+const PLATFORMS = [
+  ['NordicSneakers', 'https://cdn.nordicsneakers.dk/seller/dashboard'], ['PIKASTORE (ConsignThem)', 'https://pikastore.consignthem.com/seller/items'],
+  ['Hypeboost', 'https://hypeboost.com/en/account/sales/current'], ['PureKickz', 'https://sell.purekickz.cz/consignor-portal/add'],
+  ['Sellect', 'https://partner.sellect.cz/nabidky/aktualni'], ['The Beast', 'https://sell.thebeast.cz/'], ['SneakerAsk', 'https://sell.sneakerask.com/seller/listings'],
+];
+const OTHER_CHANNELS = ['Instagram', 'Vinted', 'Facebook', 'Osobní předání', 'Jiné'];
+function _seed(db) {
+  db.tx(() => {
+    if (!db.get('SELECT id FROM warehouses LIMIT 1')) db.run("INSERT INTO warehouses (name, kind, created_at) VALUES ('Hlavní sklad', 'main', ?)", now());
+    if (!db.get('SELECT id FROM channels LIMIT 1')) {
+      PLATFORMS.forEach(([n, u], i) => db.run("INSERT INTO channels (name, kind, url, pos) VALUES (?, 'platform', ?, ?)", n, u, i));
+      OTHER_CHANNELS.forEach((n, i) => db.run("INSERT INTO channels (name, kind, pos) VALUES (?, 'other', ?)", n, 100 + i));
+    }
+  });
+}
+
+// ---------- settings ----------
+const SETTING_DEFAULTS = { openAtLogin: false, background: true, returnStuckDays: 7, autoBackup: true, notifyExternalSale: true };
+function getSettings(db) {
+  const out = { ...SETTING_DEFAULTS };
+  for (const r of db.all('SELECT key, value FROM settings')) { try { out[r.key] = JSON.parse(r.value); } catch (_) { out[r.key] = r.value; } }
+  return out;
+}
+function setSettings(db, patch) {
+  db.tx(() => { for (const [k, v] of Object.entries(patch || {})) db.run('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value', k, JSON.stringify(v)); });
+  return getSettings(db);
+}
+
+// ---------- warehouses ----------
+function listWarehouses(db, { archived = false } = {}) {
+  const rows = db.all(`SELECT w.*,
+      (SELECT COUNT(*) FROM items i WHERE i.warehouse_id = w.id AND i.status IN ('skladem','vystaveno')) AS in_stock,
+      (SELECT COUNT(*) FROM items i WHERE i.warehouse_id = w.id AND i.status = 'vystaveno') AS listed,
+      (SELECT COALESCE(SUM(purchase_price),0) FROM items i WHERE i.warehouse_id = w.id AND i.status IN ('skladem','vystaveno')) AS value,
+      (SELECT COUNT(*) FROM items i WHERE i.warehouse_id = w.id) AS total_items
+    FROM warehouses w ${archived ? '' : 'WHERE w.archived = 0'} ORDER BY CASE w.kind WHEN 'main' THEN 0 WHEN 'own' THEN 1 ELSE 2 END, w.name COLLATE NOCASE`);
+  return rows;
+}
+function saveWarehouse(db, w) {
+  const name = txt(w.name); if (!name) fail('Vyplň název skladu.');
+  const kind = ['main', 'own', 'external'].includes(w.kind) ? w.kind : 'own';
+  const ext = kind === 'external';
+  const settle = ext ? (w.settle === 'fixed' ? 'fixed' : 'commission') : null;
+  let pct = null;
+  if (ext && settle === 'commission') { const raw = String(w.commission_pct ?? '').trim(); if (!raw) fail('Vyplň provizi v %.'); pct = Number(raw.replace(',', '.')); if (!(pct >= 0 && pct <= 100)) fail('Provize musí být číslo od 0 do 100 %.'); }
+  const vals = [name, kind, txt(w.address), txt(w.contact), txt(w.phone), txt(w.email), ext ? txt(w.owner) : null, settle, pct, ext && w.fees_by === 'owner' ? 'owner' : 'me',
+    w.in_catalog === false || w.in_catalog === 0 ? 0 : 1, w.crosslist === false || w.crosslist === 0 ? 0 : 1, txt(w.source), txt(w.note)];
+  return db.tx(() => {
+    let id = Number(w.id) || null;
+    if (id) {
+      const old = db.get('SELECT * FROM warehouses WHERE id = ?', id); if (!old) fail('Sklad neexistuje.');
+      if (old.kind === 'main' && kind !== 'main' && !db.get("SELECT id FROM warehouses WHERE kind = 'main' AND id != ?", id)) fail('Jeden sklad musí zůstat hlavní. Nejdřív nastav jako hlavní jiný sklad.');
+      db.run(`UPDATE warehouses SET name=?, kind=?, address=?, contact=?, phone=?, email=?, owner=?, settle=?, commission_pct=?, fees_by=?, in_catalog=?, crosslist=?, source=?, note=? WHERE id=?`, ...vals, id);
+      log(db, 'sklad', `Upraven sklad ${name}`, 'wh:' + id);
+    } else {
+      id = db.run(`INSERT INTO warehouses (name, kind, address, contact, phone, email, owner, settle, commission_pct, fees_by, in_catalog, crosslist, source, note, created_at) VALUES (${qmarks(15)})`, ...vals, now()).id;
+      log(db, 'sklad', `Založen sklad ${name}`, 'wh:' + id);
+    }
+    if (kind === 'main') { db.run("UPDATE warehouses SET kind = 'own' WHERE kind = 'main' AND id != ?", id); db.run('UPDATE warehouses SET archived = 0 WHERE id = ?', id); }
+    return db.get('SELECT * FROM warehouses WHERE id = ?', id);
+  });
+}
+function archiveWarehouse(db, id, archived = true) {
+  const w = db.get('SELECT * FROM warehouses WHERE id = ?', id); if (!w) fail('Sklad neexistuje.');
+  if (archived && w.kind === 'main') fail('Hlavní sklad nejde archivovat. Nejdřív nastav jako hlavní jiný sklad.');
+  if (archived && db.get("SELECT id FROM items WHERE warehouse_id = ? AND status IN ('skladem','vystaveno','vraceno') LIMIT 1", id)) fail('Ve skladu jsou kusy skladem. Nejdřív je přesuň do jiného skladu.');
+  db.run('UPDATE warehouses SET archived = ? WHERE id = ?', archived ? 1 : 0, id);
+  log(db, 'sklad', `${archived ? 'Archivován' : 'Obnoven'} sklad ${w.name}`, 'wh:' + id); return true;
+}
+function deleteWarehouse(db, id) {
+  const w = db.get('SELECT * FROM warehouses WHERE id = ?', id); if (!w) fail('Sklad neexistuje.');
+  if (w.kind === 'main') fail('Hlavní sklad nejde smazat.');
+  if (db.get('SELECT id FROM items WHERE warehouse_id = ? LIMIT 1', id) || db.get('SELECT id FROM sales WHERE warehouse_id = ? LIMIT 1', id) || db.get('SELECT id FROM purchases WHERE warehouse_id = ? LIMIT 1', id) || db.get('SELECT id FROM transfers WHERE from_wh = ? OR to_wh = ? LIMIT 1', id, id))
+    fail('Sklad už má zboží nebo historii, proto ho nejde smazat. Můžeš ho archivovat.');
+  db.run('DELETE FROM warehouses WHERE id = ?', id); log(db, 'sklad', `Smazán sklad ${w.name}`); return true;
+}
+function warehouseTransfers(db, id, limit = 100) {
+  return db.all(`SELECT t.*, p.name, p.sku, i.size, wf.name AS from_name, wt.name AS to_name FROM transfers t JOIN items i ON i.id = t.item_id JOIN products p ON p.id = i.product_id
+    LEFT JOIN warehouses wf ON wf.id = t.from_wh LEFT JOIN warehouses wt ON wt.id = t.to_wh WHERE t.from_wh = ? OR t.to_wh = ? ORDER BY t.date DESC, t.id DESC LIMIT ?`, id, id, limit);
+}
+const mainWarehouse = (db) => db.get("SELECT * FROM warehouses WHERE kind = 'main'") || db.get('SELECT * FROM warehouses WHERE archived = 0 ORDER BY id LIMIT 1');
+
+// ---------- products ----------
+function findProducts(db, q = '', limit = 20) {
+  const like = `%${String(q).trim()}%`;
+  return db.all(`SELECT p.*, (SELECT file FROM product_images WHERE product_id = p.id ORDER BY pos, id LIMIT 1) AS image FROM products p
+    WHERE p.sku LIKE ? OR p.name LIKE ? ORDER BY p.name COLLATE NOCASE LIMIT ?`, like, like, limit);
+}
+function productBySku(db, sku) { const s = txt(sku); return s ? db.get('SELECT * FROM products WHERE sku = ?', s) : null; }
+function getProduct(db, id) {
+  const p = db.get('SELECT * FROM products WHERE id = ?', id); if (!p) fail('Produkt neexistuje.');
+  p.images = db.all('SELECT * FROM product_images WHERE product_id = ? ORDER BY pos, id', id);
+  p.counts = db.get("SELECT SUM(status IN ('skladem','vystaveno')) AS in_stock, COUNT(*) AS total FROM items WHERE product_id = ?", id);
+  return p;
+}
+// finds the product by SKU or creates it; fills in missing name/brand/category on an existing one
+function ensureProduct(db, { sku, name, brand, category }) {
+  const s = txt(sku); if (!s) fail('Vyplň SKU / style code.');
+  const p = db.get('SELECT * FROM products WHERE sku = ?', s);
+  if (p) {
+    const nb = txt(brand), nc = txt(category);
+    if ((!p.brand && nb) || (!p.category && nc)) db.run('UPDATE products SET brand = COALESCE(brand, ?), category = COALESCE(category, ?) WHERE id = ?', nb, nc, p.id);
+    return p.id;
+  }
+  const n = txt(name); if (!n) fail(`Vyplň název produktu (SKU ${s} je nové).`);
+  return db.run('INSERT INTO products (sku, name, brand, category, created_at) VALUES (?,?,?,?,?)', s, n, txt(brand), txt(category), now()).id;
+}
+function saveProduct(db, p) {
+  const id = Number(p.id); const old = db.get('SELECT * FROM products WHERE id = ?', id); if (!old) fail('Produkt neexistuje.');
+  const sku = txt(p.sku), name = txt(p.name); if (!sku) fail('Vyplň SKU / style code.'); if (!name) fail('Vyplň název produktu.');
+  const clash = db.get('SELECT id FROM products WHERE sku = ? AND id != ?', sku, id); if (clash) fail(`SKU ${sku} už má jiný produkt.`);
+  db.run('UPDATE products SET sku=?, name=?, brand=?, category=?, hide_catalog=? WHERE id=?', sku, name, txt(p.brand), txt(p.category), p.hide_catalog ? 1 : 0, id);
+  db.run('UPDATE sales SET sku = ?, name = ?, brand = ? WHERE product_id = ? AND source = \'app\'', sku, name, txt(p.brand), id);
+  log(db, 'produkt', `Upraven produkt ${name} (${sku})`, 'product:' + id); return getProduct(db, id);
+}
+function addProductImage(db, productId, file) {
+  const pos = (db.get('SELECT MAX(pos) AS m FROM product_images WHERE product_id = ?', productId)?.m ?? -1) + 1;
+  db.run('INSERT INTO product_images (product_id, file, pos) VALUES (?,?,?)', productId, file, pos); return getProduct(db, productId);
+}
+function removeProductImage(db, imageId) {
+  const im = db.get('SELECT * FROM product_images WHERE id = ?', imageId); if (!im) return null;
+  db.run('DELETE FROM product_images WHERE id = ?', imageId); return { file: im.file, product: getProduct(db, im.product_id) };
+}
+function moveProductImageFirst(db, imageId) {
+  const im = db.get('SELECT * FROM product_images WHERE id = ?', imageId); if (!im) return null;
+  db.run('UPDATE product_images SET pos = pos + 1 WHERE product_id = ?', im.product_id); db.run('UPDATE product_images SET pos = 0 WHERE id = ?', imageId);
+  return getProduct(db, im.product_id);
+}
+
+// ---------- items ----------
+const ITEM_SELECT = `SELECT i.*, p.sku, p.name, p.brand, p.category, w.name AS warehouse_name, w.kind AS wh_kind,
+  (SELECT file FROM product_images WHERE product_id = p.id ORDER BY pos, id LIMIT 1) AS image
+  FROM items i JOIN products p ON p.id = i.product_id JOIN warehouses w ON w.id = i.warehouse_id`;
+function listItems(db, f = {}) {
+  const where = [], p = [];
+  if (f.warehouse_id) { where.push('i.warehouse_id = ?'); p.push(f.warehouse_id); }
+  const st = f.status || 'aktivni';
+  if (st === 'aktivni') where.push("i.status IN ('skladem','vystaveno')");
+  else if (st === 'prodane') where.push("i.status IN ('prodano','odeslano','dokonceno')");
+  else if (st !== 'vse') { where.push('i.status = ?'); p.push(st); }
+  if (f.condition) { where.push('i.condition = ?'); p.push(f.condition); }
+  if (f.size) { where.push('i.size = ?'); p.push(f.size); }
+  if (f.brand) { where.push('p.brand = ?'); p.push(f.brand); }
+  if (f.product_id) { where.push('i.product_id = ?'); p.push(f.product_id); }
+  if (txt(f.q)) { where.push('(p.name LIKE ? OR p.sku LIKE ? OR i.note LIKE ? OR i.location LIKE ?)'); const q = `%${txt(f.q)}%`; p.push(q, q, q, q); }
+  const sort = { name: 'p.name COLLATE NOCASE, i.id', new: 'i.id DESC', price: 'i.purchase_price DESC, i.id DESC', bought: 'COALESCE(i.bought_at, i.created_at) DESC, i.id DESC' }[f.sort] || 'i.id DESC';
+  const rows = db.all(`${ITEM_SELECT} ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY ${sort}`, ...p);
+  if (f.sort === 'size') rows.sort((a, b) => C.sizeKey(a.size) - C.sizeKey(b.size));
+  return { rows, count: rows.length, value: rows.reduce((a, r) => a + r.purchase_price, 0) };
+}
+function getItem(db, id) {
+  const it = db.get(`${ITEM_SELECT} WHERE i.id = ?`, id); if (!it) fail('Kus neexistuje.');
+  it.transfers = db.all('SELECT t.*, wf.name AS from_name, wt.name AS to_name FROM transfers t LEFT JOIN warehouses wf ON wf.id = t.from_wh LEFT JOIN warehouses wt ON wt.id = t.to_wh WHERE t.item_id = ? ORDER BY t.date DESC, t.id DESC', id);
+  it.sales = db.all('SELECT s.*, c.name AS channel_name FROM sales s LEFT JOIN channels c ON c.id = s.channel_id WHERE s.item_id = ? ORDER BY s.date DESC, s.id DESC', id);
+  it.history = db.all("SELECT * FROM activity WHERE ref = ? ORDER BY at DESC, id DESC LIMIT 50", 'item:' + id);
+  return it;
+}
+function filterOptions(db) {
+  const col = (sql) => db.all(sql).map(r => r.v).filter(Boolean);
+  return {
+    brands: col('SELECT DISTINCT brand AS v FROM products WHERE brand IS NOT NULL ORDER BY brand COLLATE NOCASE'),
+    categories: col('SELECT DISTINCT category AS v FROM products WHERE category IS NOT NULL ORDER BY category COLLATE NOCASE'),
+    sizes: C.sortSizes(col('SELECT DISTINCT size AS v FROM items')),
+    suppliers: col('SELECT DISTINCT v FROM (SELECT supplier AS v FROM items UNION SELECT supplier AS v FROM purchases) WHERE v IS NOT NULL ORDER BY v COLLATE NOCASE'),
+  };
+}
+function checkItemFields(it) {
+  if (!txt(it.size)) fail('Vyplň velikost.');
+  if (!C.CONDITIONS[it.condition]) fail('Vyber stav zboží.');
+}
+// { sku, name, brand, category, warehouse_id, condition, bought_at, supplier, location, note, lines: [{ size, qty, purchase_price }] }
+function addItems(db, a, { purchaseId = null, batchId = null, quiet = false } = {}) {
+  return db.tx(() => {
+    const productId = ensureProduct(db, a);
+    const wh = db.get('SELECT * FROM warehouses WHERE id = ?', a.warehouse_id || mainWarehouse(db)?.id); if (!wh) fail('Vyber sklad.');
+    if (wh.archived) fail(`Sklad ${wh.name} je archivovaný.`);
+    const lines = (a.lines && a.lines.length ? a.lines : [{ size: a.size, qty: a.qty, purchase_price: a.purchase_price }]).filter(l => txt(l.size) || l.purchase_price !== '' && l.purchase_price != null);
+    if (!lines.length) fail('Přidej aspoň jednu velikost.');
+    const bought = day(a.bought_at, 'Datum nákupu'); const t = now(); const created = [];
+    for (const l of lines) {
+      const it = { size: txt(l.size), condition: l.condition || a.condition }; checkItemFields(it);
+      const price = money(l.purchase_price, `nákupní cena (velikost ${it.size})`, { required: true });
+      const qty = Number(l.qty || 1); if (!Number.isInteger(qty) || qty < 1 || qty > 500) fail(`Počet kusů u velikosti ${it.size} musí být 1 až 500.`);
+      for (let k = 0; k < qty; k++) created.push(db.run(`INSERT INTO items (product_id, warehouse_id, size, purchase_price, condition, status, bought_at, supplier, location, note, purchase_id, batch_id, created_at, updated_at)
+        VALUES (?,?,?,?,?, 'skladem', ?,?,?,?,?,?,?,?)`, productId, wh.id, it.size, price, it.condition, bought, txt(l.supplier ?? a.supplier), txt(a.location), txt(a.note), purchaseId, batchId, t, t).id);
+    }
+    if (!quiet) { const p = db.get('SELECT name, sku FROM products WHERE id = ?', productId); log(db, 'sklad', `Přidáno ${created.length} ks: ${p.name} (${p.sku}) do skladu ${wh.name}`, created.length === 1 ? 'item:' + created[0] : null); }
+    return created;
+  });
+}
+const EDITABLE_STATUS = ['skladem', 'vystaveno'];
+function updateItem(db, id, patch) {
+  return db.tx(() => {
+    const it = db.get('SELECT * FROM items WHERE id = ?', id); if (!it) fail('Kus neexistuje.');
+    const n = { ...it };
+    if ('size' in patch) n.size = txt(patch.size);
+    if ('condition' in patch) n.condition = patch.condition;
+    if ('purchase_price' in patch) n.purchase_price = money(patch.purchase_price, 'Nákupní cena', { required: true });
+    for (const k of ['bought_at']) if (k in patch) n[k] = day(patch[k], 'Datum nákupu');
+    for (const k of ['supplier', 'location', 'note']) if (k in patch) n[k] = txt(patch[k]);
+    if ('status' in patch && patch.status !== it.status) {
+      if (!EDITABLE_STATUS.includes(patch.status) || !EDITABLE_STATUS.includes(it.status)) fail('Ručně jde přepínat jen mezi Skladem a Vystaveno. Prodej a vratka mění status samy.');
+      n.status = patch.status;
+    }
+    checkItemFields(n);
+    if ('sku' in patch || 'name' in patch) { const pid = ensureProduct(db, { sku: patch.sku, name: patch.name, brand: patch.brand, category: patch.category }); n.product_id = pid; }
+    db.run('UPDATE items SET product_id=?, size=?, condition=?, purchase_price=?, status=?, bought_at=?, supplier=?, location=?, note=?, updated_at=? WHERE id=?',
+      n.product_id, n.size, n.condition, n.purchase_price, n.status, n.bought_at, n.supplier, n.location, n.note, now(), id);
+    if ('warehouse_id' in patch && Number(patch.warehouse_id) !== it.warehouse_id) moveItems(db, [id], patch.warehouse_id, {});
+    log(db, 'sklad', `Upraven kus #${id}`, 'item:' + id);
+    return getItem(db, id);
+  });
+}
+function setItemsStatus(db, list, status) {
+  const L = ids(list); if (!EDITABLE_STATUS.includes(status)) fail('Ručně jde nastavit jen Skladem nebo Vystaveno.');
+  return db.tx(() => { let n = 0; for (const id of L) n += db.run(`UPDATE items SET status = ?, updated_at = ? WHERE id = ? AND status IN ('skladem','vystaveno')`, status, now(), id).changes; log(db, 'sklad', `Status ${C.STATUSES[status]} u ${n} ks`); return n; });
+}
+function moveItems(db, list, toWh, { date, note } = {}) {
+  const L = ids(list); if (!L.length) fail('Vyber kusy k přesunu.');
+  const to = db.get('SELECT * FROM warehouses WHERE id = ?', toWh); if (!to) fail('Vyber cílový sklad.'); if (to.archived) fail(`Sklad ${to.name} je archivovaný.`);
+  const d = day(date, 'Datum') || C.isoDay();
+  return db.tx(() => {
+    let moved = 0;
+    for (const id of L) {
+      const it = db.get('SELECT * FROM items WHERE id = ?', id); if (!it || it.warehouse_id === to.id) continue;
+      if (!['skladem', 'vystaveno', 'vraceno'].includes(it.status)) fail(`Kus #${id} už je prodaný, nejde ho přesunout.`);
+      db.run('INSERT INTO transfers (item_id, from_wh, to_wh, date, note, created_at) VALUES (?,?,?,?,?,?)', id, it.warehouse_id, to.id, d, txt(note), now());
+      db.run('UPDATE items SET warehouse_id = ?, updated_at = ? WHERE id = ?', to.id, now(), id);
+      log(db, 'presun', `Kus #${id} přesunut do skladu ${to.name}`, 'item:' + id); moved++;
+    }
+    return moved;
+  });
+}
+function deleteItems(db, list) {
+  const L = ids(list);
+  return db.tx(() => {
+    for (const id of L) {
+      if (db.get('SELECT id FROM sales WHERE item_id = ? LIMIT 1', id)) fail(`Kus #${id} má záznam o prodeji, proto ho nejde smazat. Smaž nejdřív prodej.`);
+      db.run('DELETE FROM items WHERE id = ?', id);
+    }
+    log(db, 'sklad', `Smazáno ${L.length} ks`); return L.length;
+  });
+}
+
+// ---------- purchases ----------
+function listPurchases(db, f = {}) {
+  const where = [], p = [];
+  if (f.from) { where.push('pu.date >= ?'); p.push(f.from); } if (f.to) { where.push('pu.date <= ?'); p.push(f.to); }
+  if (f.warehouse_id) { where.push('pu.warehouse_id = ?'); p.push(f.warehouse_id); }
+  if (txt(f.q)) { where.push('(pu.supplier LIKE ? OR pu.note LIKE ? OR EXISTS (SELECT 1 FROM items i JOIN products pr ON pr.id = i.product_id WHERE i.purchase_id = pu.id AND (pr.name LIKE ? OR pr.sku LIKE ?)))'); const q = `%${txt(f.q)}%`; p.push(q, q, q, q); }
+  const rows = db.all(`SELECT pu.*, w.name AS warehouse_name, (SELECT COUNT(*) FROM items WHERE purchase_id = pu.id) AS items
+    FROM purchases pu JOIN warehouses w ON w.id = pu.warehouse_id ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY pu.date DESC, pu.id DESC`, ...p);
+  return { rows, total: rows.reduce((a, r) => a + r.total, 0), items: rows.reduce((a, r) => a + r.items, 0) };
+}
+// { date, supplier, warehouse_id, note, attachment, attachment_name, lines: [{ sku, name, brand, category, size, qty, unit_price, condition }] }
+function savePurchase(db, a) {
+  const date = day(a.date, 'Datum nákupu', true);
+  const wh = db.get('SELECT * FROM warehouses WHERE id = ?', a.warehouse_id); if (!wh) fail('Vyber cílový sklad.');
+  const lines = (a.lines || []).filter(l => txt(l.sku) || txt(l.size));
+  if (!lines.length) fail('Přidej do nákupu aspoň jednu položku.');
+  return db.tx(() => {
+    const id = db.run('INSERT INTO purchases (date, supplier, warehouse_id, total, attachment, attachment_name, note, created_at) VALUES (?,?,?,?,?,?,?,?)', date, txt(a.supplier), wh.id, 0, txt(a.attachment), txt(a.attachment_name), txt(a.note), now()).id;
+    let total = 0, count = 0;
+    lines.forEach((l, i) => {
+      const price = money(l.unit_price, `cena za kus (řádek ${i + 1})`, { required: true }); const qty = Number(l.qty || 1);
+      const made = addItems(db, { sku: l.sku, name: l.name, brand: l.brand, category: l.category, warehouse_id: wh.id, condition: l.condition || 'nove', bought_at: date, supplier: a.supplier, lines: [{ size: l.size, qty, purchase_price: price }] }, { purchaseId: id, quiet: true });
+      total += price * made.length; count += made.length;
+    });
+    db.run('UPDATE purchases SET total = ? WHERE id = ?', total, id);
+    log(db, 'nakup', `Nákup ${a.supplier ? 'od ' + txt(a.supplier) + ' ' : ''}${C.fmtDate(date)}: ${count} ks za ${C.fmtMoney(total)} do skladu ${wh.name}`, 'purchase:' + id);
+    return getPurchase(db, id);
+  });
+}
+function getPurchase(db, id) {
+  const pu = db.get('SELECT pu.*, w.name AS warehouse_name FROM purchases pu JOIN warehouses w ON w.id = pu.warehouse_id WHERE pu.id = ?', id); if (!pu) fail('Nákup neexistuje.');
+  pu.items = db.all(`${ITEM_SELECT} WHERE i.purchase_id = ? ORDER BY p.name, i.size`, id);
+  return pu;
+}
+function updatePurchase(db, id, patch) {
+  const pu = db.get('SELECT * FROM purchases WHERE id = ?', id); if (!pu) fail('Nákup neexistuje.');
+  db.run('UPDATE purchases SET date = ?, supplier = ?, note = ?, attachment = ?, attachment_name = ? WHERE id = ?', day(patch.date ?? pu.date, 'Datum', true), 'supplier' in patch ? txt(patch.supplier) : pu.supplier, 'note' in patch ? txt(patch.note) : pu.note,
+    'attachment' in patch ? txt(patch.attachment) : pu.attachment, 'attachment_name' in patch ? txt(patch.attachment_name) : pu.attachment_name, id);
+  return getPurchase(db, id);
+}
+function deletePurchase(db, id) {
+  return db.tx(() => {
+    const pu = db.get('SELECT * FROM purchases WHERE id = ?', id); if (!pu) fail('Nákup neexistuje.');
+    const its = db.all('SELECT * FROM items WHERE purchase_id = ?', id);
+    if (its.some(i => !['skladem', 'vystaveno'].includes(i.status) || db.get('SELECT id FROM sales WHERE item_id = ?', i.id))) fail('Některé kusy z nákupu už jsou prodané, proto nákup nejde smazat.');
+    db.run('DELETE FROM items WHERE purchase_id = ?', id); db.run('DELETE FROM purchases WHERE id = ?', id);
+    log(db, 'nakup', `Smazán nákup z ${C.fmtDate(pu.date)} (${its.length} ks)`); return { attachment: pu.attachment };
+  });
+}
+
+// ---------- channels ----------
+function listChannels(db, { all = false } = {}) { return db.all(`SELECT * FROM channels ${all ? '' : 'WHERE active = 1'} ORDER BY pos, name COLLATE NOCASE`); }
+function saveChannel(db, c) {
+  const name = txt(c.name); if (!name) fail('Vyplň název kanálu.');
+  if (db.get('SELECT id FROM channels WHERE name = ? AND id != ?', name, Number(c.id) || 0)) fail(`Kanál ${name} už existuje.`);
+  if (c.id) { db.run('UPDATE channels SET name = ?, active = ?, url = COALESCE(?, url) WHERE id = ?', name, c.active === false || c.active === 0 ? 0 : 1, txt(c.url), c.id); return db.get('SELECT * FROM channels WHERE id = ?', c.id); }
+  const pos = (db.get("SELECT MAX(pos) AS m FROM channels WHERE kind = 'other'")?.m ?? 99) + 1;
+  return db.get('SELECT * FROM channels WHERE id = ?', db.run("INSERT INTO channels (name, kind, pos) VALUES (?, 'other', ?)", name, pos).id);
+}
+
+// ---------- sales ----------
+const SALE_SELECT = `SELECT s.*, c.name AS channel_name, w.name AS warehouse_name, w.owner AS owner,
+  r.id AS return_id, r.status AS return_status, r.refund AS r_refund, r.cost_shipping AS r_cost_shipping, r.cost_fees AS r_cost_fees, r.cost_other AS r_cost_other, r.goods_state AS r_goods_state, r.applied AS r_applied,
+  (SELECT file FROM product_images WHERE product_id = s.product_id ORDER BY pos, id LIMIT 1) AS image
+  FROM sales s LEFT JOIN channels c ON c.id = s.channel_id LEFT JOIN warehouses w ON w.id = s.warehouse_id
+  LEFT JOIN returns r ON r.id = (SELECT id FROM returns WHERE sale_id = s.id AND status != 'zamitnuto' ORDER BY id DESC LIMIT 1)`;
+const retOf = (s) => s.return_id ? { status: s.return_status, refund: s.r_refund, cost_shipping: s.r_cost_shipping, cost_fees: s.r_cost_fees, cost_other: s.r_cost_other, goods_state: s.r_goods_state, applied: s.r_applied } : null;
+const withFinance = (s) => ({ ...s, fin: C.finance(s, retOf(s)) });
+
+function saleMoney(a) {
+  const currency = C.CURRENCIES.includes(a.currency) ? a.currency : 'CZK';
+  let fx = currency === 'CZK' ? 1 : Number(String(a.fx_rate ?? '').replace(',', '.'));
+  if (currency !== 'CZK' && !(fx > 0)) fail(`Vyplň kurz ${currency} na Kč (tlačítko Načíst kurz ČNB ho doplní).`);
+  return { currency, fx_rate: fx, price: money(a.price, 'Prodejní cena', { required: true }), fees: money(a.fees, 'Poplatky') || 0, shipping: money(a.shipping, 'Doprava') || 0 };
+}
+function sellItem(db, a) {
+  return db.tx(() => {
+    const it = db.get(`${ITEM_SELECT} WHERE i.id = ?`, a.item_id); if (!it) fail('Kus neexistuje.');
+    if (!['skladem', 'vystaveno'].includes(it.status)) fail(`Kus už má status ${C.STATUSES[it.status]}, nejde ho prodat znovu.`);
+    const wh = db.get('SELECT * FROM warehouses WHERE id = ?', it.warehouse_id);
+    const m = saleMoney(a); const date = day(a.date, 'Datum prodeje') || C.isoDay();
+    const ship = C.SHIP[a.ship_status] ? a.ship_status : 'ceka';
+    const ch = a.channel_id ? db.get('SELECT * FROM channels WHERE id = ?', a.channel_id) : null; if (!ch) fail('Vyber platformu nebo prodejní kanál.');
+    const id = db.run(`INSERT INTO sales (item_id, source, product_id, name, sku, brand, size, condition, channel_id, currency, fx_rate, price, fees, shipping, purchase_price,
+      warehouse_id, wh_kind, settle, commission_pct, fees_by, date, order_no, ship_status, note, created_at) VALUES (?, 'app', ${qmarks(23)})`,
+      it.id, it.product_id, it.name, it.sku, it.brand, it.size, it.condition, ch.id, m.currency, m.fx_rate, m.price, m.fees, m.shipping, it.purchase_price,
+      wh.id, wh.kind, wh.settle, wh.commission_pct, wh.fees_by, date, txt(a.order_no), ship, txt(a.note), now()).id;
+    db.run('UPDATE items SET status = ?, updated_at = ? WHERE id = ?', C.SHIP_TO_STATUS[ship], now(), it.id);
+    const sale = getSale(db, id);
+    log(db, 'prodej', `Prodáno: ${it.name} (${it.sku}) vel. ${it.size} na ${ch.name} za ${C.fmtMoney(m.price, m.currency)}`, 'item:' + it.id);
+    if (wh.kind === 'external') {
+      const s = getSettings(db);
+      if (s.notifyExternalSale) notice(`Prodáno ze skladu ${wh.name}`, `${it.name} vel. ${it.size}: vyzvedni zboží nebo ho nech odeslat a vyplať vlastníkovi ${C.fmtMoney(sale.fin.payout)}.`, { page: 'sales', sale: id });
+    }
+    return sale;
+  });
+}
+// a sale of goods that are not in the app (Instagram, in person…)
+function addManualSale(db, a) {
+  const m = saleMoney(a); const date = day(a.date, 'Datum prodeje', true);
+  const name = txt(a.name); if (!name) fail('Vyplň název produktu.');
+  const ch = a.channel_id ? db.get('SELECT * FROM channels WHERE id = ?', a.channel_id) : null; if (!ch) fail('Vyber platformu nebo prodejní kanál.');
+  const p = productBySku(db, a.sku);
+  const id = db.run(`INSERT INTO sales (source, product_id, name, sku, brand, size, condition, channel_id, currency, fx_rate, price, fees, shipping, purchase_price, wh_kind, date, order_no, ship_status, note, created_at)
+    VALUES ('manual', ${qmarks(19)})`, p?.id, name, txt(a.sku), txt(a.brand), txt(a.size), C.CONDITIONS[a.condition] ? a.condition : null, ch.id, m.currency, m.fx_rate, m.price, m.fees, m.shipping,
+    money(a.purchase_price, 'Nákupní cena'), 'own', date, txt(a.order_no), C.SHIP[a.ship_status] ? a.ship_status : 'doruceno', txt(a.note), now()).id;
+  log(db, 'prodej', `Prodej mimo sklad: ${name} na ${ch.name} za ${C.fmtMoney(m.price, m.currency)}`, 'sale:' + id);
+  return getSale(db, id);
+}
+function getSale(db, id) {
+  const s = db.get(`${SALE_SELECT} WHERE s.id = ?`, id); if (!s) fail('Prodej neexistuje.');
+  const out = withFinance(s);
+  out.returns = db.all('SELECT * FROM returns WHERE sale_id = ? ORDER BY id DESC', id);
+  return out;
+}
+function updateSale(db, id, patch) {
+  return db.tx(() => {
+    const s = db.get('SELECT * FROM sales WHERE id = ?', id); if (!s) fail('Prodej neexistuje.');
+    const m = saleMoney({ currency: patch.currency ?? s.currency, fx_rate: patch.fx_rate ?? s.fx_rate, price: patch.price ?? s.price, fees: patch.fees ?? s.fees, shipping: patch.shipping ?? s.shipping });
+    const ship = C.SHIP[patch.ship_status] ? patch.ship_status : s.ship_status;
+    const ch = patch.channel_id ? Number(patch.channel_id) : s.channel_id;
+    const purchase = s.source === 'app' ? s.purchase_price : ('purchase_price' in patch ? money(patch.purchase_price, 'Nákupní cena') : s.purchase_price);
+    const g = (k) => k in patch ? txt(patch[k]) : s[k];
+    db.run(`UPDATE sales SET channel_id=?, currency=?, fx_rate=?, price=?, fees=?, shipping=?, purchase_price=?, date=?, order_no=?, ship_status=?, note=?,
+      name=?, sku=?, brand=?, size=? WHERE id=?`, ch, m.currency, m.fx_rate, m.price, m.fees, m.shipping, purchase, day(patch.date ?? s.date, 'Datum prodeje', true), g('order_no'), ship, g('note'),
+      s.source === 'app' ? s.name : (g('name') || s.name), s.source === 'app' ? s.sku : g('sku'), s.source === 'app' ? s.brand : g('brand'), s.source === 'app' ? s.size : g('size'), id);
+    if (s.item_id && ship !== s.ship_status) {
+      const it = db.get('SELECT status FROM items WHERE id = ?', s.item_id);
+      if (it && ['prodano', 'odeslano', 'dokonceno'].includes(it.status)) db.run('UPDATE items SET status = ?, updated_at = ? WHERE id = ?', C.SHIP_TO_STATUS[ship], now(), s.item_id);
+    }
+    log(db, 'prodej', `Upraven prodej #${id} (${s.name})`, s.item_id ? 'item:' + s.item_id : 'sale:' + id);
+    return getSale(db, id);
+  });
+}
+function deleteSale(db, id) {
+  return db.tx(() => {
+    const s = db.get('SELECT * FROM sales WHERE id = ?', id); if (!s) fail('Prodej neexistuje.');
+    if (db.get('SELECT id FROM returns WHERE sale_id = ? AND applied = 1', id)) fail('K prodeji je vyřízená vratka a zboží už se vrátilo do skladu. Prodej proto nejde smazat.');
+    db.run('DELETE FROM sales WHERE id = ?', id);
+    if (s.item_id) db.run("UPDATE items SET status = 'skladem', updated_at = ? WHERE id = ? AND status IN ('prodano','odeslano','dokonceno','vraceno')", now(), s.item_id);
+    log(db, 'prodej', `Smazán prodej: ${s.name} (${C.fmtDate(s.date)})${s.item_id ? ', kus je zpět Skladem' : ''}`, s.item_id ? 'item:' + s.item_id : null); return true;
+  });
+}
+function setPayoutPaid(db, list, paid = true) {
+  const L = ids(list); let n = 0;
+  db.tx(() => { for (const id of L) n += db.run("UPDATE sales SET payout_paid = ?, payout_paid_at = ? WHERE id = ? AND wh_kind = 'external'", paid ? 1 : 0, paid ? now() : null, id).changes; });
+  log(db, 'prodej', `${paid ? 'Vyplaceno' : 'Zrušeno vyplacení'} vlastníkům u ${n} prodejů`); return n;
+}
+function saleWhere(f) {
+  const where = [], p = [];
+  if (f.from) { where.push('s.date >= ?'); p.push(f.from); } if (f.to) { where.push('s.date <= ?'); p.push(f.to); }
+  if (f.warehouse_id) { where.push('s.warehouse_id = ?'); p.push(f.warehouse_id); }
+  if (f.channel_id) { where.push('s.channel_id = ?'); p.push(f.channel_id); }
+  if (f.brand) { where.push('s.brand = ?'); p.push(f.brand); }
+  if (f.source) { where.push('s.source = ?'); p.push(f.source); }
+  if (f.returned) where.push('r.id IS NOT NULL');
+  if (f.unpaid) where.push("s.wh_kind = 'external' AND s.payout_paid = 0");
+  if (txt(f.q)) { where.push('(s.name LIKE ? OR s.sku LIKE ? OR s.order_no LIKE ?)'); const q = `%${txt(f.q)}%`; p.push(q, q, q); }
+  return { sql: where.length ? 'WHERE ' + where.join(' AND ') : '', p };
+}
+function listSales(db, f = {}) {
+  const w = saleWhere(f);
+  let rows = db.all(`${SALE_SELECT} ${w.sql} ORDER BY s.date DESC, s.id DESC`, ...w.p).map(withFinance);
+  if (f.unpaid) rows = rows.filter(r => r.fin.payout > 0);
+  return { rows, totals: saleTotals(rows) };
+}
+function saleTotals(rows) {
+  const t = { count: rows.length, revenue: 0, profit: 0, profitCount: 0, noPurchase: 0, fees: 0, payoutDue: 0, returned: 0, revenueWithProfit: 0 };
+  for (const r of rows) {
+    t.revenue += r.fin.revenue; t.fees += r.fin.fees + r.fin.shipping; if (r.fin.returned) t.returned++;
+    if (r.fin.profit != null) { t.profit += r.fin.profit; t.profitCount++; t.revenueWithProfit += r.fin.revenue; } else t.noPurchase++;
+    if (r.wh_kind === 'external' && !r.payout_paid) t.payoutDue += r.fin.payout;
+  }
+  t.margin = t.revenueWithProfit > 0 ? t.profit / t.revenueWithProfit * 100 : null;
+  return t;
+}
+// sales that a new return can be attached to
+function findSalesForReturn(db, q) {
+  const s = txt(q); if (!s) return [];
+  const like = `%${s}%`;
+  return db.all(`${SALE_SELECT} WHERE (s.order_no LIKE ? OR s.name LIKE ? OR s.sku LIKE ?) ORDER BY s.date DESC LIMIT 30`, like, like, like).map(withFinance);
+}
+
+// ---------- returns ----------
+const RET_SELECT = `SELECT r.*, s.name, s.sku, s.brand, s.size, s.date AS sale_date, s.order_no, s.currency, s.fx_rate, s.price, s.fees, s.shipping, s.purchase_price,
+  s.wh_kind, s.settle, s.commission_pct, s.fees_by, s.item_id, s.channel_id, s.product_id, s.warehouse_id AS sale_warehouse_id, c.name AS channel_name, w.name AS warehouse_name,
+  (SELECT file FROM product_images WHERE product_id = s.product_id ORDER BY pos, id LIMIT 1) AS image
+  FROM returns r JOIN sales s ON s.id = r.sale_id LEFT JOIN channels c ON c.id = s.channel_id LEFT JOIN warehouses w ON w.id = r.warehouse_id`;
+const withImpact = (r) => { const s = { price: r.price, fees: r.fees, shipping: r.shipping, fx_rate: r.fx_rate, purchase_price: r.purchase_price, wh_kind: r.wh_kind, settle: r.settle, commission_pct: r.commission_pct, fees_by: r.fees_by };
+  const imp = C.returnImpact(s, r); return { ...r, impact: imp.impact, impactExact: imp.exact, fin: C.finance(s, r) }; };
+function returnMoney(a, old = {}) {
+  const g = (k, label) => k in a ? (money(a[k], label) || 0) : (old[k] || 0);
+  return { refund: g('refund', 'Vrácená částka'), cost_shipping: g('cost_shipping', 'Doprava zpět'), cost_fees: g('cost_fees', 'Nevrácené poplatky'), cost_other: g('cost_other', 'Jiné náklady') };
+}
+function createReturn(db, a) {
+  return db.tx(() => {
+    const s = db.get('SELECT * FROM sales WHERE id = ?', a.sale_id); if (!s) fail('Vyber prodej, ke kterému vratka patří.');
+    if (db.get(`SELECT id FROM returns WHERE sale_id = ? AND status != 'zamitnuto'`, s.id)) fail('K tomuto prodeji už vratka existuje.');
+    const reason = C.REASONS[a.reason] ? a.reason : null; if (!reason) fail('Vyber důvod vratky.');
+    const status = C.RETURN_STATUSES[a.status] && a.status !== 'zamitnuto' ? a.status : 'nahlaseno';
+    const m = returnMoney(a); const reported = day(a.reported_at, 'Datum nahlášení') || C.isoDay();
+    const wh = Number(a.warehouse_id) || s.warehouse_id || mainWarehouse(db)?.id;
+    const id = db.run(`INSERT INTO returns (sale_id, reported_at, received_at, reason, reason_note, status, status_at, refund, cost_shipping, cost_fees, cost_other, warehouse_id, note, created_at)
+      VALUES (${qmarks(14)})`, s.id, reported, day(a.received_at, 'Datum přijetí'), reason, txt(a.reason_note), status, now(), m.refund, m.cost_shipping, m.cost_fees, m.cost_other, wh, txt(a.note), now()).id;
+    if (s.item_id) db.run("UPDATE items SET status = 'vraceno', updated_at = ? WHERE id = ? AND status IN ('prodano','odeslano','dokonceno')", now(), s.item_id);
+    log(db, 'vratka', `Nová vratka: ${s.name}${s.size ? ' vel. ' + s.size : ''} (${C.REASONS[reason]})`, s.item_id ? 'item:' + s.item_id : 'sale:' + s.id);
+    if (a.goods_state && (status === 'zkontrolovano' || status === 'vyreseno')) updateReturn(db, id, { goods_state: a.goods_state, new_condition: a.new_condition, status });
+    return getReturn(db, id);
+  });
+}
+function getReturn(db, id) {
+  const r = db.get(`${RET_SELECT} WHERE r.id = ?`, id); if (!r) fail('Vratka neexistuje.');
+  const out = withImpact(r); out.photos = db.all('SELECT * FROM return_photos WHERE return_id = ? ORDER BY id', id);
+  out.item = r.item_id ? db.get(`${ITEM_SELECT} WHERE i.id = ?`, r.item_id) : null;
+  return out;
+}
+// moves the goods back once the return is checked: ok → in stock, damaged → in stock as used/damaged box, unsellable → written off
+function applyGoods(db, r) {
+  const s = db.get('SELECT * FROM sales WHERE id = ?', r.sale_id);
+  if (s.item_id) {
+    const it = db.get('SELECT * FROM items WHERE id = ?', s.item_id);
+    if (it) {
+      if (r.goods_state === 'unsellable') db.run("UPDATE items SET status = 'odepsano', updated_at = ? WHERE id = ?", now(), it.id);
+      else {
+        const to = r.warehouse_id || it.warehouse_id;
+        if (to !== it.warehouse_id) db.run('INSERT INTO transfers (item_id, from_wh, to_wh, date, note, created_at) VALUES (?,?,?,?,?,?)', it.id, it.warehouse_id, to, C.isoDay(), 'Vratka', now());
+        const cond = r.goods_state === 'damaged' ? (C.CONDITIONS[r.new_condition] && r.new_condition !== 'nove' ? r.new_condition : 'pouzite') : it.condition;
+        db.run("UPDATE items SET status = 'skladem', warehouse_id = ?, condition = ?, updated_at = ? WHERE id = ?", to, cond, now(), it.id);
+      }
+    }
+  }
+  db.run('UPDATE returns SET applied = 1 WHERE id = ?', r.id);
+  const what = r.goods_state === 'unsellable' ? 'odepsán jako neprodejný' : 'je zpět Skladem';
+  log(db, 'vratka', `Vratka #${r.id} zkontrolována: ${C.GOODS[r.goods_state]}${s.item_id ? `, kus ${what}` : ''}`, s.item_id ? 'item:' + s.item_id : 'sale:' + s.id);
+}
+function updateReturn(db, id, patch) {
+  return db.tx(() => {
+    const r = db.get('SELECT * FROM returns WHERE id = ?', id); if (!r) fail('Vratka neexistuje.');
+    const n = { ...r, ...returnMoney(patch, r) };
+    for (const k of ['reported_at', 'received_at']) if (k in patch) n[k] = day(patch[k], k === 'reported_at' ? 'Datum nahlášení' : 'Datum přijetí', k === 'reported_at');
+    for (const k of ['reason_note', 'note']) if (k in patch) n[k] = txt(patch[k]);
+    if ('reason' in patch) { if (!C.REASONS[patch.reason]) fail('Vyber důvod vratky.'); n.reason = patch.reason; }
+    if ('warehouse_id' in patch && !r.applied) n.warehouse_id = Number(patch.warehouse_id) || r.warehouse_id;
+    if ('goods_state' in patch && patch.goods_state !== r.goods_state) {
+      if (r.applied) fail('Zboží už je zpracované (vrácené do skladu nebo odepsané), stav zboží už nejde změnit.');
+      n.goods_state = C.GOODS[patch.goods_state] ? patch.goods_state : null;
+    }
+    if ('new_condition' in patch && !r.applied) n.new_condition = patch.new_condition || null;
+    if ('status' in patch && patch.status !== r.status) {
+      if (!C.RETURN_STATUSES[patch.status]) fail('Neznámý stav vratky.');
+      if (r.applied && patch.status === 'zamitnuto') fail('Zboží už je zpracované, vratku nejde zamítnout.');
+      if (r.applied && C.RETURN_FLOW.indexOf(patch.status) < C.RETURN_FLOW.indexOf('zkontrolovano')) fail('Zboží už je zpracované, vratka se nemůže vrátit do dřívějšího stavu.');
+      if ((patch.status === 'zkontrolovano' || patch.status === 'vyreseno') && !n.goods_state) fail('Nejdřív vyber, v jakém stavu zboží dorazilo.');
+      if (patch.status === 'prijato' && !n.received_at) n.received_at = C.isoDay();
+      n.status = patch.status; n.status_at = now();
+    }
+    db.run(`UPDATE returns SET reported_at=?, received_at=?, reason=?, reason_note=?, status=?, status_at=?, goods_state=?, new_condition=?, refund=?, cost_shipping=?, cost_fees=?, cost_other=?, warehouse_id=?, note=? WHERE id=?`,
+      n.reported_at, n.received_at, n.reason, n.reason_note, n.status, n.status_at, n.goods_state, n.new_condition, n.refund, n.cost_shipping, n.cost_fees, n.cost_other, n.warehouse_id, n.note, id);
+    const s = db.get('SELECT * FROM sales WHERE id = ?', r.sale_id);
+    if (n.status !== r.status) {
+      log(db, 'vratka', `Vratka #${id} (${s.name}): ${C.RETURN_STATUSES[n.status]}`, s.item_id ? 'item:' + s.item_id : 'sale:' + s.id);
+      if (n.status === 'zamitnuto' && s.item_id) db.run("UPDATE items SET status = ?, updated_at = ? WHERE id = ? AND status = 'vraceno'", C.SHIP_TO_STATUS[s.ship_status] || 'dokonceno', now(), s.item_id);
+      if (r.status === 'zamitnuto' && n.status !== 'zamitnuto') {
+        if (db.get("SELECT id FROM returns WHERE sale_id = ? AND id != ? AND status != 'zamitnuto'", s.id, id)) fail('K prodeji už je jiná otevřená vratka.');
+        if (s.item_id) db.run("UPDATE items SET status = 'vraceno', updated_at = ? WHERE id = ? AND status IN ('prodano','odeslano','dokonceno')", now(), s.item_id);
+      }
+    }
+    if (!r.applied && n.goods_state && (n.status === 'zkontrolovano' || n.status === 'vyreseno')) applyGoods(db, { ...n, id });
+    return getReturn(db, id);
+  });
+}
+function deleteReturn(db, id) {
+  return db.tx(() => {
+    const r = db.get('SELECT * FROM returns WHERE id = ?', id); if (!r) fail('Vratka neexistuje.');
+    if (r.applied) fail('Zboží z vratky už je zpracované, vratku proto nejde smazat.');
+    const s = db.get('SELECT * FROM sales WHERE id = ?', r.sale_id);
+    const photos = db.all('SELECT file FROM return_photos WHERE return_id = ?', id);
+    db.run('DELETE FROM returns WHERE id = ?', id);
+    if (s.item_id && r.status !== 'zamitnuto') db.run("UPDATE items SET status = ?, updated_at = ? WHERE id = ? AND status = 'vraceno'", C.SHIP_TO_STATUS[s.ship_status] || 'dokonceno', now(), s.item_id);
+    log(db, 'vratka', `Smazána vratka #${id} (${s.name})`); return { photos };
+  });
+}
+function addReturnPhoto(db, returnId, file) { db.run('INSERT INTO return_photos (return_id, file) VALUES (?,?)', returnId, file); return getReturn(db, returnId); }
+function removeReturnPhoto(db, photoId) { const ph = db.get('SELECT * FROM return_photos WHERE id = ?', photoId); if (!ph) return null; db.run('DELETE FROM return_photos WHERE id = ?', photoId); return { file: ph.file, ret: getReturn(db, ph.return_id) }; }
+function listReturns(db, f = {}) {
+  const where = [], p = [];
+  if (f.status === 'otevrene') where.push(`r.status IN (${C.OPEN_RETURN.map(x => `'${x}'`).join(',')})`);
+  else if (f.status) { where.push('r.status = ?'); p.push(f.status); }
+  if (f.reason) { where.push('r.reason = ?'); p.push(f.reason); }
+  if (f.channel_id) { where.push('s.channel_id = ?'); p.push(f.channel_id); }
+  if (f.brand) { where.push('s.brand = ?'); p.push(f.brand); }
+  if (f.from) { where.push('r.reported_at >= ?'); p.push(f.from); } if (f.to) { where.push('r.reported_at <= ?'); p.push(f.to); }
+  if (txt(f.q)) { where.push('(s.name LIKE ? OR s.sku LIKE ? OR s.order_no LIKE ?)'); const q = `%${txt(f.q)}%`; p.push(q, q, q); }
+  const stuckDays = Number(getSettings(db).returnStuckDays) || 7; const today = C.isoDay();
+  const rows = db.all(`${RET_SELECT} ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY r.reported_at DESC, r.id DESC`, ...p).map(withImpact)
+    .map(r => ({ ...r, stuck: C.OPEN_RETURN.includes(r.status) && C.daysBetween(r.status_at, today) >= stuckDays }));
+  return { rows, stuckDays };
+}
+// return figures for a period (by the sale date, so the rate is "returns per sales made in that period")
+function returnStats(db, { from, to } = {}) {
+  const w = saleWhere({ from, to });
+  const sales = db.all(`${SALE_SELECT} ${w.sql}`, ...w.p);
+  const rets = db.all(`${RET_SELECT} WHERE r.status != 'zamitnuto' ${from ? 'AND s.date >= ?' : ''} ${to ? 'AND s.date <= ?' : ''}`, ...[from, to].filter(Boolean)).map(withImpact);
+  const group = (key, label) => {
+    const m = new Map();
+    for (const s of sales) { const k = key(s); if (!m.has(k)) m.set(k, { key: k, label: label(s), sales: 0, returns: 0 }); m.get(k).sales++; }
+    for (const r of rets) { const k = key(r); if (!m.has(k)) m.set(k, { key: k, label: label(r), sales: 0, returns: 0 }); m.get(k).returns++; }
+    return [...m.values()].map(x => ({ ...x, rate: x.sales ? x.returns / x.sales * 100 : null })).sort((a, b) => b.returns - a.returns || b.sales - a.sales);
+  };
+  const reasons = Object.keys(C.REASONS).map(k => ({ key: k, label: C.REASONS[k], count: rets.filter(r => r.reason === k).length })).filter(x => x.count).sort((a, b) => b.count - a.count);
+  const months = {};
+  for (const r of rets) { const k = String(r.sale_date).slice(0, 7); months[k] = (months[k] || 0) + 1; }
+  const all = db.all(`SELECT status FROM returns`);
+  return {
+    sales: sales.length, returns: rets.length, rate: sales.length ? rets.length / sales.length * 100 : null,
+    costs: rets.reduce((a, r) => a + r.fin.returnCosts, 0), refunds: rets.reduce((a, r) => a + r.fin.refund, 0),
+    impact: rets.reduce((a, r) => a + r.impact, 0),
+    writeOffs: rets.filter(r => r.applied && r.goods_state === 'unsellable').reduce((a, r) => a + (r.purchase_price || 0), 0),
+    open: all.filter(r => C.OPEN_RETURN.includes(r.status)).length,
+    reasons, byChannel: group(r => r.channel_id || 0, r => r.channel_name || 'Bez kanálu'), byBrand: group(r => r.brand || '', r => r.brand || 'Bez značky'),
+    byProduct: group(r => r.sku || r.name, r => r.name + (r.sku ? ` (${r.sku})` : '')).filter(x => x.returns).slice(0, 15), months,
+  };
+}
+function stuckReturns(db) { return listReturns(db, { status: 'otevrene' }).rows.filter(r => r.stuck); }
+
+// ---------- overview ----------
+function dashboard(db, { from, to } = {}) {
+  const today = C.isoDay(); const y = today.slice(0, 4);
+  from = from || db.get('SELECT MIN(date) AS m FROM sales')?.m || `${y}-01-01`; to = to || today;
+  const whs = listWarehouses(db);
+  const stock = db.get("SELECT COUNT(*) AS n, COALESCE(SUM(purchase_price),0) AS v, SUM(status = 'vystaveno') AS listed FROM items WHERE status IN ('skladem','vystaveno')");
+  const sales = listSales(db, { from, to }).rows;
+  const t = saleTotals(sales);
+  const monthStart = today.slice(0, 8) + '01'; const month = saleTotals(sales.filter(s => s.date >= monthStart));
+  const byWh = new Map(), byCh = new Map(), top = new Map(), byMonth = {};
+  for (const s of sales) {
+    const wk = s.warehouse_id || 0; if (!byWh.has(wk)) byWh.set(wk, { label: s.warehouse_name || 'Mimo sklad', revenue: 0, profit: 0, count: 0 });
+    const a = byWh.get(wk); a.revenue += s.fin.revenue; a.profit += s.fin.profit || 0; a.count++;
+    const ck = s.channel_id || 0; if (!byCh.has(ck)) byCh.set(ck, { label: s.channel_name || 'Bez kanálu', revenue: 0, profit: 0, count: 0 });
+    const b = byCh.get(ck); b.revenue += s.fin.revenue; b.profit += s.fin.profit || 0; b.count++;
+    const pk = s.sku || s.name; if (!top.has(pk)) top.set(pk, { name: s.name, sku: s.sku, image: s.image, count: 0, revenue: 0, profit: 0 });
+    const c = top.get(pk); if (!s.fin.returned || !s.fin.goodsBack) c.count++; c.revenue += s.fin.revenue; c.profit += s.fin.profit || 0;
+    const mk = s.date.slice(0, 7); (byMonth[mk] = byMonth[mk] || { revenue: 0, profit: 0, count: 0 }); byMonth[mk].revenue += s.fin.revenue; byMonth[mk].profit += s.fin.profit || 0; byMonth[mk].count++;
+  }
+  const rs = returnStats(db, { from, to });
+  return {
+    from, to, warehouses: whs, stock: { count: stock.n, value: stock.v, listed: stock.listed || 0 },
+    totals: t, month, byWarehouse: [...byWh.values()].sort((a, b) => b.revenue - a.revenue), byChannel: [...byCh.values()].sort((a, b) => b.revenue - a.revenue),
+    top: [...top.values()].sort((a, b) => b.count - a.count || b.revenue - a.revenue).slice(0, 8), byMonth,
+    returns: { open: rs.open, rate: rs.rate, count: rs.returns, impact: rs.impact }, unpaid: t.payoutDue,
+  };
+}
+
+// ---------- activity log ----------
+const LOG_KINDS = { sklad: 'Sklad', presun: 'Přesun', nakup: 'Nákup', prodej: 'Prodej', vratka: 'Vratka', produkt: 'Produkt', zaloha: 'Záloha', chyba: 'Chyba', aplikace: 'Aplikace' };
+function listActivity(db, { kind, q, limit = 300 } = {}) {
+  const where = [], p = [];
+  if (kind) { where.push('kind = ?'); p.push(kind); }
+  if (txt(q)) { where.push('text LIKE ?'); p.push(`%${txt(q)}%`); }
+  return db.all(`SELECT * FROM activity ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY at DESC, id DESC LIMIT ?`, ...p, Math.min(2000, Number(limit) || 300));
+}
+function addLog(db, kind, text, ref) { log(db, LOG_KINDS[kind] ? kind : 'aplikace', String(text).slice(0, 1000), ref); return true; }
+
+// ---------- exchange rates (ČNB) ----------
+function cachedRate(db, currency, date) { return db.get('SELECT rate FROM fx_rates WHERE currency = ? AND date = ?', currency, date)?.rate ?? null; }
+function saveRates(db, date, rates) { db.tx(() => { for (const [c, r] of Object.entries(rates)) db.run('INSERT OR REPLACE INTO fx_rates (currency, date, rate) VALUES (?,?,?)', c, date, r); }); }
+
+module.exports = {
+  UserError, drainNotices, _seed, getSettings, setSettings,
+  listWarehouses, saveWarehouse, archiveWarehouse, deleteWarehouse, warehouseTransfers,
+  findProducts, productBySku, getProduct, saveProduct, addProductImage, removeProductImage, moveProductImageFirst,
+  listItems, getItem, filterOptions, addItems, updateItem, setItemsStatus, moveItems, deleteItems,
+  listPurchases, savePurchase, getPurchase, updatePurchase, deletePurchase,
+  listChannels, saveChannel,
+  sellItem, addManualSale, getSale, updateSale, deleteSale, setPayoutPaid, listSales, findSalesForReturn,
+  createReturn, getReturn, updateReturn, deleteReturn, addReturnPhoto, removeReturnPhoto, listReturns, returnStats, stuckReturns,
+  dashboard, listActivity, addLog, LOG_KINDS, cachedRate, saveRates,
+};

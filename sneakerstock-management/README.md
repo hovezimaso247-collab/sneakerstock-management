@@ -1,0 +1,35 @@
+# SneakerStock&Management
+
+Desktopová aplikace pro Windows na sklad, nákupy, prodeje a vratky sneakers a streetwearu.
+
+**Verze 1.0** obsahuje:
+- **Sklady:** hlavní, vlastní a externí, s provizí nebo pevnou částkou pro vlastníka, archivací a historií přesunů.
+- **Sklad zboží:** filtry, hledání a hromadné akce (přesun, status, smazání). Produkty mají fotky.
+- **Nákupy:** nákup rovnou vytvoří kusy ve vybraném skladu a můžeš k němu přiložit doklad.
+- **Prodeje:** zisk a marže v Kč, prodeje v EUR s kurzem ČNB, prodeje mimo sklad a přehled vyplacení vlastníkům.
+- **Vratky:** průběh vratky po krocích a kontrola zboží. Kus se sám vrátí do skladu, nebo se odepíše. Zisk se přepočítá a jsou k tomu i statistiky vratek.
+- **Přehled, log aktivit a zálohy:** ruční zálohy a automatická záloha jednou denně.
+- **Automatické aktualizace** přes GitHub Releases.
+
+Připravujeme: inzeráty a cross-listing na platformy, statistiky po letech, import a export z Excelu a Google Sheets a katalog pro zákazníky.
+
+Data jsou jen v počítači, v souboru `%APPDATA%\SneakerStock Management\data.db`. Při aktualizaci ani při odinstalaci se nemažou.
+
+## Jednorázové nastavení GitHubu
+1. V GitHub Desktop: *File → Add local repository* → složka `~/Downloads/sneakerstock-management` → *Publish repository*.
+2. **Odškrtni „Keep this code private“.** Automatické aktualizace stahují instalačku z Releases a u soukromého repozitáře by se k ní aplikace nedostala. V kódu nejsou žádná hesla ani klíče.
+3. Na GitHubu v záložce **Actions** se sestavení spustí samo. Za 5–10 minut je v **Releases** soubor `SneakerStock-Management-Setup-<verze>.exe`.
+
+## Instalace u kamaráda (jen poprvé)
+Pošli mu odkaz na `.exe` z Releases. Po dvojkliku se aplikace sama nainstaluje, vytvoří zástupce na ploše a spustí se. Windows může ukázat „Systém Windows ochránil váš počítač“. Stačí kliknout na **Další informace → Přesto spustit**.
+
+Každou další verzi si aplikace stáhne sama a nabídne **Restartovat**. Před aktualizací se data automaticky zazálohují.
+
+## Nová verze
+Rozbal zip v Downloads a spusť:
+
+```
+rsync -a ~/Downloads/"sneakerstock-management N"/ ~/Downloads/sneakerstock-management/
+```
+
+Pak dej v GitHub Desktop **Commit** a **Push**. Každý zip má vyšší číslo verze v `package.json`, podle toho aplikace pozná, že má aktualizovat.

@@ -1,0 +1,65 @@
+{
+  "name": "sneakerstock-management",
+  "productName": "SneakerStock Management",
+  "version": "1.0.0",
+  "description": "Sklad, nákupy, prodeje a vratky sneakers a streetwearu.",
+  "main": "main.js",
+  "author": "SneakerStock",
+  "license": "UNLICENSED",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "test": "node test/run.js",
+    "dist": "electron-builder --win --publish never"
+  },
+  "dependencies": {
+    "better-sqlite3": "^11.7.0",
+    "electron-updater": "^6.3.9"
+  },
+  "devDependencies": {
+    "electron": "^33.2.0",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "cz.sneakerstock.management",
+    "productName": "SneakerStock Management",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "lib/**/*",
+      "src/**/*",
+      "build/icon.png",
+      "package.json"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.png"
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "createDesktopShortcut": "always",
+      "createStartMenuShortcut": true,
+      "shortcutName": "SneakerStock&Management",
+      "uninstallDisplayName": "SneakerStock&Management",
+      "runAfterFinish": true,
+      "deleteAppDataOnUninstall": false,
+      "installerLanguages": [
+        "cs_CZ"
+      ],
+      "language": "1029",
+      "artifactName": "SneakerStock-Management-Setup-${version}.${ext}"
+    }
+  }
+}

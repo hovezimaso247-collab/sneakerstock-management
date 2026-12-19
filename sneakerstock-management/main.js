@@ -1,0 +1,237 @@
+// SneakerStock&Management – Electron main process: window, tray, database, backups, updates.
+'use strict';
+const { app, BrowserWindow, ipcMain, shell, dialog, Notification, Tray, Menu, nativeImage, protocol, net } = require('electron');
+const path = require('path');
+const fs = require('fs');
+const { pathToFileURL } = require('url');
+const { Db } = require('./lib/db');
+const svc = require('./lib/service');
+const fx = require('./lib/fx');
+const C = require('./lib/calc');
+
+const APP_NAME = 'SneakerStock&Management';
+protocol.registerSchemesAsPrivileged([{ scheme: 'ssm', privileges: { standard: true, secure: true, supportFetchAPI: true } }]);
+app.commandLine.appendSwitch('lang', 'cs');
+app.setAppUserModelId('cz.sneakerstock.management');
+
+// a second start (double click on the shortcut while the app runs in the tray) just shows the window
+if (!app.requestSingleInstanceLock()) app.exit(0);
+app.on('second-instance', () => showWindow());
+
+let win = null, tray = null, db = null, quitting = false, updateState = { state: 'idle' };
+const dataDir = () => app.getPath('userData');
+const sub = (name) => { const d = path.join(dataDir(), name); fs.mkdirSync(d, { recursive: true }); return d; };
+const imgDir = () => sub('obrazky'), attDir = () => sub('prilohy'), backupDir = () => sub('zalohy');
+const icon = () => path.join(__dirname, 'build', 'icon.png');
+
+// ---- errors go to error.log instead of popping up ----
+function logError(where, e) {
+  const line = `[${new Date().toISOString()}] ${where}: ${e && e.stack || e}\n`;
+  try { const f = path.join(dataDir(), 'error.log'); fs.appendFileSync(f, line); if (fs.statSync(f).size > 400000) fs.writeFileSync(f, fs.readFileSync(f, 'utf8').slice(-200000)); } catch (_) {}
+}
+process.on('uncaughtException', (e) => logError('uncaught', e));
+process.on('unhandledRejection', (e) => logError('promise', e));
+const send = (ch, payload) => { try { if (win && !win.isDestroyed()) win.webContents.send(ch, payload); } catch (_) {} };
+
+// ---- window and tray ----
+function createWindow() {
+  win = new BrowserWindow({
+    width: 1400, height: 900, minWidth: 1080, minHeight: 680, backgroundColor: '#120f2b', show: false, autoHideMenuBar: true, title: APP_NAME, icon: icon(),
+    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true },
+  });
+  win.loadFile(path.join(__dirname, 'src', 'index.html'));
+  win.once('ready-to-show', () => { if (!process.argv.includes('--hidden')) win.show(); });
+  // closing the window keeps the app in the tray (so reminders still arrive), unless turned off in Settings
+  win.on('close', (e) => {
+    if (quitting || !settings().background) return;
+    e.preventDefault(); win.hide(); ensureTray();
+    // the first time, say where the app went
+    if (!settings().trayHintShown) { svc.setSettings(db, { trayHintShown: true }); notify(APP_NAME + ' běží dál', 'Najdeš ji v liště vpravo dole u hodin. Ukončit ji jde přes pravé tlačítko na ikoně.'); }
+  });
+  win.webContents.setWindowOpenHandler(({ url }) => { if (/^https?:/.test(url)) shell.openExternal(url); return { action: 'deny' }; });
+}
+function showWindow(nav) {
+  if (!win || win.isDestroyed()) createWindow();
+  if (win.isMinimized()) win.restore();
+  win.show(); win.focus(); if (nav) send('nav', nav);
+}
+function ensureTray() {
+  if (tray) return;
+  tray = new Tray(nativeImage.createFromPath(icon()).resize({ width: 16, height: 16 })); tray.setToolTip(APP_NAME);
+  tray.setContextMenu(Menu.buildFromTemplate([
+    { label: `Otevřít ${APP_NAME}`, click: () => showWindow() }, { label: 'Sklad', click: () => showWindow({ page: 'stock' }) }, { label: 'Vratky', click: () => showWindow({ page: 'returns' }) },
+    { type: 'separator' }, { label: 'Ukončit', click: () => { quitting = true; app.quit(); } }]));
+  tray.on('click', () => showWindow());
+}
+function notify(title, body, nav) {
+  if (!Notification.isSupported()) return;
+  const n = new Notification({ title, body, icon: icon() }); n.on('click', () => showWindow(nav)); n.show();
+}
+const settings = () => { try { return svc.getSettings(db); } catch (_) { return { background: true }; } };
+function applyLogin() { try { app.setLoginItemSettings({ openAtLogin: !!settings().openAtLogin, args: ['--hidden'] }); } catch (e) { logError('login', e); } }
+
+// ---- database and backups ----
+function openDb() { db = new Db(path.join(dataDir(), 'data.db')); svc._seed(db); }
+const stamp = () => { const d = new Date(), p = (n) => String(n).padStart(2, '0'); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}`; };
+function backup(kind = 'auto') {
+  const f = path.join(backupDir(), `${kind}_${stamp()}.db`); if (fs.existsSync(f)) fs.unlinkSync(f);
+  db.backupTo(f);
+  // keep the last 14 automatic backups (and the last 5 of the other kinds)
+  for (const [k, keep] of [['auto', 14], ['aktualizace', 5], ['pred-obnovou', 5]]) {
+    const list = fs.readdirSync(backupDir()).filter(x => x.startsWith(k + '_') && x.endsWith('.db')).sort();
+    for (const old of list.slice(0, Math.max(0, list.length - keep))) try { fs.unlinkSync(path.join(backupDir(), old)); } catch (_) {}
+  }
+  return f;
+}
+function listBackups() {
+  return fs.readdirSync(backupDir()).filter(x => x.endsWith('.db')).map(name => { const st = fs.statSync(path.join(backupDir(), name)); return { name, size: st.size, at: st.mtime.toISOString() }; }).sort((a, b) => b.at.localeCompare(a.at));
+}
+function dailyBackup() {
+  try {
+    if (!settings().autoBackup) return;
+    const today = C.isoDay(); if (listBackups().some(b => b.name.startsWith('auto_' + today))) return;
+    backup('auto');
+  } catch (e) { logError('backup', e); }
+}
+// a copy right after an update, so a new version can never cost data
+function backupAfterUpdate() {
+  try {
+    const last = settings().lastVersion; const v = app.getVersion();
+    if (last && last !== v) { backup('aktualizace'); svc.addLog(db, 'aplikace', `Aktualizováno z verze ${last} na ${v}, záloha uložena`); }
+    if (last !== v) svc.setSettings(db, { lastVersion: v });
+  } catch (e) { logError('backup-update', e); }
+}
+function restoreFrom(file) {
+  const test = new Db(file); try { test.get('SELECT COUNT(*) AS n FROM products'); } finally { test.close(); }
+  backup('pred-obnovou');
+  const target = path.join(dataDir(), 'data.db');
+  db.close(); db = null;
+  for (const ext of ['-wal', '-shm']) try { fs.unlinkSync(target + ext); } catch (_) {}
+  fs.copyFileSync(file, target);
+  openDb(); svc.addLog(db, 'zaloha', `Obnoveno ze zálohy ${path.basename(file)}`);
+}
+
+// ---- reminders: returns stuck in one state for too long ----
+function tick() {
+  dailyBackup();
+  try {
+    const today = C.isoDay(); const s = settings(); const sent = s.stuckNotified || {}; const fresh = {};
+    const stuck = svc.stuckReturns(db).filter(r => sent[r.id] !== today);
+    for (const r of stuck) fresh[r.id] = today;
+    if (stuck.length === 1) notify('Vratka čeká', `${stuck[0].name}: ${C.RETURN_STATUSES[stuck[0].status]} už ${C.daysBetween(stuck[0].status_at, today)} dní.`, { page: 'returns', ret: stuck[0].id });
+    else if (stuck.length > 1) notify(`${stuck.length} vratky čekají`, `Stojí ve stejném stavu déle než ${s.returnStuckDays} dní.`, { page: 'returns' });
+    if (stuck.length) svc.setSettings(db, { stuckNotified: { ...Object.fromEntries(Object.entries(sent).filter(([, d]) => d === today)), ...fresh } });
+  } catch (e) { logError('tick', e); }
+}
+
+// ---- pictures and attachments ----
+function serveFiles() {
+  protocol.handle('ssm', (req) => {
+    const u = new URL(req.url); const base = u.hostname === 'img' ? imgDir() : null;
+    const full = base && path.resolve(base, decodeURIComponent(u.pathname.replace(/^\//, '')));
+    if (!full || !full.startsWith(path.resolve(base) + path.sep) || !fs.existsSync(full)) return new Response('Not found', { status: 404 });
+    return net.fetch(pathToFileURL(full).toString());
+  });
+}
+// copies a picture into the app's folder, made smaller (max 1400 px) so the app and the catalog stay fast
+function storeImage(src) {
+  const ext = path.extname(src).toLowerCase(); const base = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  let img = nativeImage.createFromPath(src);
+  if (!img.isEmpty()) {
+    const { width, height } = img.getSize(); if (Math.max(width, height) > 1400) img = img.resize(width >= height ? { width: 1400, quality: 'best' } : { height: 1400, quality: 'best' });
+    const png = ext === '.png'; const name = base + (png ? '.png' : '.jpg');
+    fs.writeFileSync(path.join(imgDir(), name), png ? img.toPNG() : img.toJPEG(86)); return name;
+  }
+  const name = base + ext; fs.copyFileSync(src, path.join(imgDir(), name)); return name;
+}
+const removeFile = (dir, name) => { if (!name) return; try { fs.unlinkSync(path.join(dir, path.basename(name))); } catch (_) {} };
+async function pickImages(multi = true) {
+  const r = await dialog.showOpenDialog(win, { properties: ['openFile', ...(multi ? ['multiSelections'] : [])], filters: [{ name: 'Obrázky', extensions: ['jpg', 'jpeg', 'png', 'webp', 'gif'] }] });
+  return r.canceled ? [] : r.filePaths;
+}
+
+// ---- automatic updates from GitHub Releases ----
+function setupUpdates() {
+  if (!app.isPackaged) { updateState = { state: 'dev' }; ipcMain.handle('sys:checkUpdates', () => false); ipcMain.handle('sys:installUpdate', () => false); return; }
+  let au; try { au = require('electron-updater').autoUpdater; } catch (e) { logError('updater', e); ipcMain.handle('sys:checkUpdates', () => false); ipcMain.handle('sys:installUpdate', () => false); return; }
+  au.autoDownload = true; au.autoInstallOnAppQuit = true;
+  const set = (s) => { updateState = s; send('update', s); };
+  au.on('checking-for-update', () => set({ state: 'checking' }));
+  au.on('update-available', (i) => set({ state: 'downloading', version: i.version, percent: 0 }));
+  au.on('update-not-available', () => set({ state: 'latest', at: new Date().toISOString() }));
+  au.on('download-progress', (p) => set({ ...updateState, state: 'downloading', percent: Math.round(p.percent) }));
+  au.on('update-downloaded', (i) => { set({ state: 'ready', version: i.version }); notify('Nová verze je připravená', `Verze ${i.version} se nainstaluje po restartu aplikace.`, { page: 'settings' }); });
+  au.on('error', (e) => { logError('updater', e); set({ state: 'error', error: String(e && e.message || e).slice(0, 300) }); });
+  const check = () => au.checkForUpdates().catch(e => logError('updater-check', e));
+  setTimeout(check, 15000); setInterval(check, 4 * 3600000);
+  ipcMain.handle('sys:checkUpdates', () => { check(); return true; });
+  ipcMain.handle('sys:installUpdate', () => { quitting = true; setImmediate(() => au.quitAndInstall(false, true)); return true; });
+}
+
+// ---- IPC ----
+const RPC = new Set(Object.keys(svc).filter(k => typeof svc[k] === 'function' && !k.startsWith('_') && !['UserError', 'drainNotices'].includes(k)));
+function registerIpc() {
+  ipcMain.handle('rpc', (_, method, args = []) => {
+    if (!RPC.has(method)) throw new Error('Neznámá akce: ' + method);
+    try {
+      const r = svc[method](db, ...args);
+      for (const n of svc.drainNotices()) notify(n.title, n.body, n.nav);
+      return r;
+    } catch (e) {
+      if (e instanceof svc.UserError) throw new Error(e.message);
+      logError('rpc ' + method, e); throw new Error('Něco se pokazilo: ' + e.message);
+    }
+  });
+  ipcMain.handle('sys:info', () => ({ version: app.getVersion(), name: APP_NAME, dataDir: dataDir(), dbKind: db.kind, update: updateState, packaged: app.isPackaged }));
+  ipcMain.handle('sys:setSettings', (_, patch) => { const s = svc.setSettings(db, patch); if ('openAtLogin' in patch) applyLogin(); return s; });
+  ipcMain.handle('sys:open', (_, url) => { if (/^https?:\/\//.test(url)) shell.openExternal(url); return true; });
+  ipcMain.handle('sys:openDataDir', () => shell.openPath(dataDir()));
+  ipcMain.handle('sys:openBackupDir', () => shell.openPath(backupDir()));
+  ipcMain.handle('sys:errorLog', () => { try { return fs.readFileSync(path.join(dataDir(), 'error.log'), 'utf8').slice(-30000); } catch (_) { return ''; } });
+  ipcMain.handle('sys:clearErrorLog', () => { try { fs.writeFileSync(path.join(dataDir(), 'error.log'), ''); } catch (_) {} return true; });
+  ipcMain.handle('sys:fxRate', (_, currency, date) => fx.rateFor(db, svc, currency, date || C.isoDay(), (u) => net.fetch(u)));
+
+  // pictures
+  ipcMain.handle('sys:addProductImages', async (_, productId) => { let p = null; for (const f of await pickImages()) p = svc.addProductImage(db, productId, storeImage(f)); return p; });
+  ipcMain.handle('sys:removeProductImage', (_, imageId) => { const r = svc.removeProductImage(db, imageId); if (r) removeFile(imgDir(), r.file); return r && r.product; });
+  ipcMain.handle('sys:addReturnPhotos', async (_, returnId) => { let r = null; for (const f of await pickImages()) r = svc.addReturnPhoto(db, returnId, storeImage(f)); return r; });
+  ipcMain.handle('sys:removeReturnPhoto', (_, photoId) => { const r = svc.removeReturnPhoto(db, photoId); if (r) removeFile(imgDir(), r.file); return r && r.ret; });
+  ipcMain.handle('sys:deleteReturn', (_, id) => { const r = svc.deleteReturn(db, id); for (const p of r.photos) removeFile(imgDir(), p.file); return true; });
+
+  // purchase receipts
+  ipcMain.handle('sys:pickAttachment', async () => {
+    const r = await dialog.showOpenDialog(win, { properties: ['openFile'], filters: [{ name: 'Doklad', extensions: ['pdf', 'jpg', 'jpeg', 'png', 'webp', 'heic', 'xlsx', 'docx', 'txt'] }, { name: 'Všechny soubory', extensions: ['*'] }] });
+    if (r.canceled || !r.filePaths[0]) return null; const src = r.filePaths[0];
+    const name = `${Date.now()}_${path.basename(src).replace(/[^\w.\-]+/g, '_')}`; fs.copyFileSync(src, path.join(attDir(), name));
+    return { file: name, name: path.basename(src) };
+  });
+  ipcMain.handle('sys:openAttachment', (_, name) => shell.openPath(path.join(attDir(), path.basename(String(name)))));
+  ipcMain.handle('sys:deletePurchase', (_, id) => { const r = svc.deletePurchase(db, id); removeFile(attDir(), r.attachment); return true; });
+
+  // backups
+  ipcMain.handle('sys:backups', () => listBackups());
+  ipcMain.handle('sys:backupNow', async () => {
+    const r = await dialog.showSaveDialog(win, { title: 'Uložit zálohu', defaultPath: path.join(app.getPath('documents'), `SneakerStock-zaloha_${stamp()}.db`), filters: [{ name: 'Záloha', extensions: ['db'] }] });
+    if (r.canceled || !r.filePath) return null; if (fs.existsSync(r.filePath)) fs.unlinkSync(r.filePath);
+    db.backupTo(r.filePath); svc.addLog(db, 'zaloha', `Záloha uložena do ${r.filePath}`); return r.filePath;
+  });
+  ipcMain.handle('sys:restore', async (_, name) => {
+    let file = name ? path.join(backupDir(), path.basename(name)) : null;
+    if (!file) { const r = await dialog.showOpenDialog(win, { title: 'Obnovit ze zálohy', properties: ['openFile'], filters: [{ name: 'Záloha', extensions: ['db'] }] }); if (r.canceled || !r.filePaths[0]) return false; file = r.filePaths[0]; }
+    const ok = await dialog.showMessageBox(win, { type: 'warning', buttons: ['Obnovit', 'Zrušit'], defaultId: 1, cancelId: 1, title: 'Obnovit ze zálohy', message: 'Nahradit současná data zálohou?', detail: `${path.basename(file)}\n\nSoučasný stav se předtím sám zazálohuje, takže o nic nepřijdeš.` });
+    if (ok.response !== 0) return false;
+    try { restoreFrom(file); } catch (e) { logError('restore', e); if (!db) openDb(); throw new Error('Soubor není platná záloha této aplikace.'); }
+    return true;
+  });
+}
+
+app.whenReady().then(() => {
+  try { openDb(); } catch (e) { logError('db', e); dialog.showErrorBox(APP_NAME, 'Nepodařilo se otevřít databázi:\n' + e.message); app.exit(1); return; }
+  backupAfterUpdate(); serveFiles(); registerIpc(); createWindow(); applyLogin(); setupUpdates();
+  if (process.argv.includes('--hidden')) ensureTray();
+  setTimeout(tick, 20000); setInterval(tick, 3600000);
+});
+app.on('activate', () => showWindow());
+app.on('before-quit', () => { quitting = true; });
+app.on('window-all-closed', () => { if (!settings().background) app.quit(); });
+app.on('will-quit', () => { try { db && db.close(); } catch (_) {} });
