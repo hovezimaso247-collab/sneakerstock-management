@@ -2,14 +2,15 @@
 
 Desktopová aplikace pro Windows na sklad, nákupy, prodeje a vratky sneakers a streetwearu.
 
-**Verze 1.8** obsahuje:
+**Verze 1.9** obsahuje:
 - **Sklady:** hlavní, vlastní a externí, s provizí nebo pevnou částkou pro vlastníka, archivací a historií přesunů. Příjem zboží: kontrolované kusy se odklikávají a hned přesouvají do hlavního skladu.
 - **Sklad zboží:** filtry, hledání a hromadné akce (sklad, stav zboží, zalistování, status, umístění, cena, smazání). U každého kusu jde označit, na kterých platformách je zalistovaný, a aplikace ukáže, kde ještě chybí. Automaticky dohledané obrázky se ukládají jen s bílým pozadím a obrázky s tmavým pozadím jde najít a odebrat. Obrázky bot se samy otočí špičkou doprava. Stav zboží jde kombinovat (Krabice bez víka, B-grade, Oranžová krabice, Refurbished). Produkty mají fotky, které aplikace umí sama dohledat podle SKU na StockX (i ze 360° obrázku) a jako záloha na GOAT.
 - **Nákupy:** nákup rovnou vytvoří kusy ve vybraném skladu a můžeš k němu přiložit doklad a sledovací číslo zásilky.
 - **Náklady:** krabice, pásky, papír, toner, poštovné a další výdaje s kategoriemi a doklady. Přehled ukazuje i zisk po nákladech.
 - **Prodeje:** zisk a marže v Kč, prodeje v EUR s kurzem ČNB, prodeje mimo sklad, přehled vyplacení vlastníkům, štítky Zaplaceno / Nezaplaceno, kam šly peníze (Banka nebo osoba, i hromadně), fotky u prodeje, úplné smazání prodeje (i hromadně, i s vratkou), zaškrtávání odeslaných objednávek a sledovací čísla s odkazem na dopravce.
 - **Vratky:** kroky Vratka nahlášena → Přijata prodejcem → Štítek odeslán → Produkt na cestě → Zboží doručeno → Zkontrolováno, sledovací číslo a kontrola zboží. Kus se sám vrátí do skladu, nebo se odepíše. Zisk se přepočítá a jsou k tomu i statistiky vratek.
-- **Kalendář:** připomínky s časem, barvou a poznámkou, upozornění ve Windows, nevyřízené připomínky v Přehledu.
+- **Kalendář:** připomínky s časem, barvou a poznámkou, upozornění ve Windows (i týden a den předem), kopírování na stejný den v dalších měsících, nevyřízené připomínky v Přehledu.
+- **Katalog:** soukromá stránka se zbožím skladem pro zákazníky (fotka, název, SKU, velikosti, filtr velikostí a značek), zveřejnění na Cloudflare Pages jedním tlačítkem a automatická aktualizace, nebo uložení do složky. API token se ukládá jen zašifrovaný ve Windows.
 - **Přehled, log aktivit a zálohy:** ruční zálohy a automatická záloha jednou denně.
 - **Import z Excelu, CSV a Google Sheets:** inventář i historické prodeje, rozpoznání sloupců, € a Kč z formátu buňky, kurzy ČNB, dohledání nákupních cen z druhé tabulky, barvy řádků (zelená = vyplaceno, červená = nezaplaceno, oranžová = vratka), náhled chyb a duplicit a vrácení importu zpět.
 - **Automatické aktualizace** přes GitHub Releases.

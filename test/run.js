@@ -356,6 +356,74 @@ const throwsMsg = (fn, re) => assert.throws(fn, (e) => re.test(e.message));
     assert.equal(S.listSales(d8, {}).rows.length, 0);
     ok('fotky u prodeje, úplné smazání prodeje i s vratkou, kus zpět nebo smazat');
   }
+  // ---- 1.9: a week / a day ahead, copying to the next months ----
+  {
+    const d9 = new Db(':memory:'); S._seed(d9);
+    const r = S.saveReminder(d9, { date: '2027-03-20', time: '10:00', title: 'Raffle', remind_week: true, remind_day: true }); d9.run("UPDATE reminders SET created_at = '2027-03-01T10:00:00' WHERE id = ?", r.id);
+    const at = (d, h) => { const x = new Date(d + 'T00:00'); x.setHours(h, 0, 0, 0); return x; };
+    assert.equal(S.dueReminders(d9, at('2027-03-13', 9)).length, 0);
+    let due = S.dueReminders(d9, at('2027-03-13', 11)); assert.deepEqual(due.map(x => x.when), ['week']);
+    S.markRemindersNotified(d9, due); assert.equal(S.dueReminders(d9, at('2027-03-15', 11)).length, 0);
+    due = S.dueReminders(d9, at('2027-03-19', 10)); assert.deepEqual(due.map(x => x.when), ['day']); S.markRemindersNotified(d9, due);
+    due = S.dueReminders(d9, at('2027-03-20', 10)); assert.deepEqual(due.map(x => x.when), ['now']); S.markRemindersNotified(d9, due);
+    assert.equal(S.dueReminders(d9, at('2027-03-21', 10)).length, 0);
+    // created only 3 days ahead: no late week notice, the day notice comes
+    const lt = S.saveReminder(d9, { date: '2027-05-10', title: 'Pozdě', remind_week: true, remind_day: true }); d9.run("UPDATE reminders SET created_at = '2027-05-07T08:00:00' WHERE id = ?", lt.id);
+    assert.equal(S.dueReminders(d9, at('2027-05-07', 9)).length, 0); assert.deepEqual(S.dueReminders(d9, at('2027-05-09', 9)).map(x => x.when), ['day']);
+    // copies on the same day; the 31st falls on the last day of shorter months
+    const e = S.saveReminder(d9, { date: '2027-01-31', title: 'Nájem skladu', remind_day: true });
+    assert.deepEqual(S.copyReminderMonths(d9, e.id, 3), ['2027-02-28', '2027-03-31', '2027-04-30']);
+    const copies = S.listReminders(d9, { from: '2027-02-01', to: '2027-04-30' }).filter(x => x.title === 'Nájem skladu');
+    assert.equal(copies.length, 3); assert.equal(copies[0].remind_day, 1);
+    assert.throws(() => S.copyReminderMonths(d9, e.id, 0), /od 1 do 36/);
+    ok('připomínky týden a den předem, kopírování na stejný den v dalších měsících');
+  }
+  // ---- 1.9: customer catalog ----
+  {
+    const K = require('../lib/catalog');
+    const dk = new Db(':memory:'); S._seed(dk);
+    const ext = S.saveWarehouse(dk, { name: 'Komise Pepa', kind: 'external', owner: 'Pepa', settle: 'commission', commission_pct: '10', in_catalog: false });
+    const a = S.addItems(dk, { sku: 'FD9871-400', name: 'Air Max Plus <script>', brand: 'Nike', condition: 'bez_vika', lines: [{ size: '43', purchase_price: '1' }, { size: '42', qty: 2, purchase_price: '1' }] });
+    S.addItems(dk, { sku: 'EXT-12345', name: 'Cizí bota', warehouse_id: ext.id, lines: [{ size: '44', purchase_price: '1' }] });
+    const hid = S.addItems(dk, { sku: 'HID-12345', name: 'Skrytá', lines: [{ size: '41', purchase_price: '1' }] });
+    const hp = S.getItem(dk, hid[0]); S.saveProduct(dk, { id: hp.product_id, sku: 'HID-12345', name: 'Skrytá', hide_catalog: true });
+    S.addItems(dk, { sku: 'TEE-12345', name: 'Triko', lines: [{ size: 'M', purchase_price: '1' }, { size: 'S', purchase_price: '1' }] });
+    S.sellItem(dk, { item_id: a[0], channel_id: 1, price: '100' }); // the only 43 is sold
+    const data = K.catalogData(dk);
+    assert.deepEqual(data.products.map(p => p.name).sort(), ['Air Max Plus <script>', 'Triko']);
+    const shoe = data.products.find(p => p.kind === 'boty'); assert.deepEqual(shoe.sizes.map(s => [s.size, s.count]), [['42', 2]]); assert.deepEqual(shoe.sizes[0].cond, ['Krabice bez víka']);
+    assert.deepEqual(data.products.find(p => p.kind === 'obleceni').sizes.map(s => s.size), ['S', 'M']);
+    const html = K.renderCatalog(data, { title: 'Milda <i>', showSku: false, showCondition: false });
+    assert.ok(!html.includes('<script>"') && !html.includes('Air Max Plus <script>') && html.includes('Milda &lt;i&gt;') && html.includes('noindex'));
+    assert.ok(!html.includes('FD9871-400') && !html.includes('Krabice bez víka'));
+    assert.ok(K.renderCatalog(data, {}).includes('FD9871-400'));
+    assert.equal(K.assetHash(Buffer.from('x'), 'index.html').length, 32); assert.ok(/^milda-katalog-[a-f0-9]{10}$/.test(K.projectName()));
+    ok('katalog: jen skladem, sklady v katalogu, skryté produkty pryč, velikosti a stav, bezpečné texty');
+  }
+  // ---- 1.9: publishing to Cloudflare Pages (simulated Cloudflare) ----
+  await (async () => {
+    const CF = require('../lib/cloudflare'); const calls = []; let known = new Set();
+    const res = (result, status = 200) => ({ ok: status < 400, status, json: async () => ({ success: status < 400, result, errors: status < 400 ? [] : [{ code: 8000007, message: 'Project not found' }] }) });
+    const fake = async (url, o) => {
+      const p = url.replace('https://api.cloudflare.com/client/v4', ''); calls.push([o.method, p, o.headers.Authorization]);
+      if (/\/pages\/projects\/milda-x$/.test(p) && o.method === 'GET') return calls.filter(c => c[1].endsWith('/pages/projects')).length ? res({ subdomain: 'milda-x.pages.dev' }) : res(null, 404);
+      if (p.endsWith('/pages/projects') && o.method === 'POST') { assert.equal(JSON.parse(o.body).name, 'milda-x'); return res({ subdomain: 'milda-x.pages.dev' }); }
+      if (p.endsWith('/upload-token')) return res({ jwt: 'JWT' });
+      if (p === '/pages/assets/check-missing') { assert.equal(o.headers.Authorization, 'Bearer JWT'); return res(JSON.parse(o.body).hashes.filter(h => !known.has(h))); }
+      if (p === '/pages/assets/upload') { const b = JSON.parse(o.body); for (const x of b) { assert.equal(x.base64, true); assert.ok(x.metadata.contentType); known.add(x.key); } return res(null); }
+      if (p === '/pages/assets/upsert-hashes') return res(null);
+      if (p.endsWith('/deployments')) { const m = JSON.parse(o.body.get('manifest')); assert.ok(m['/index.html'] && m['/img/a.jpg']); assert.ok(o.body.get('_headers')); return res({ url: 'https://abc.milda-x.pages.dev' }); }
+      return res(null, 500);
+    };
+    const c = CF.client(fake);
+    assert.equal(await c.ensureProject('acc', 'TOK', 'milda-x'), 'https://milda-x.pages.dev');
+    const files = { 'index.html': Buffer.from('<h1>x</h1>'), 'robots.txt': Buffer.from('no'), 'img/a.jpg': Buffer.from('jpg-bytes') };
+    let d = await c.deploy('acc', 'TOK', 'milda-x', files); assert.equal(d.uploaded, 3); assert.equal(d.url, 'https://abc.milda-x.pages.dev');
+    files['index.html'] = Buffer.from('<h1>y</h1>'); d = await c.deploy('acc', 'TOK', 'milda-x', files); assert.equal(d.uploaded, 1); // only the changed page goes up again
+    const bad = CF.client(async () => ({ ok: false, status: 403, json: async () => ({ success: false, errors: [{ message: 'Authentication error' }] }) }));
+    await assert.rejects(() => bad.deploy('acc', 'X', 'p', files), /odmítl token/);
+    ok('zveřejnění na Cloudflare Pages: projekt, nahrání jen změněných souborů, chybný token');
+  })();
   // ---- picture search helpers (StockX, 360°, GOAT) ----
   {
     const X = require('../lib/stockx');

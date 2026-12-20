@@ -1,6 +1,6 @@
 // Milda Stock Manager – Electron main process: window, tray, database, backups, updates.
 'use strict';
-const { app, BrowserWindow, ipcMain, shell, dialog, Notification, Tray, Menu, nativeImage, protocol, net } = require('electron');
+const { app, BrowserWindow, ipcMain, shell, dialog, Notification, Tray, Menu, nativeImage, protocol, net, safeStorage } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { pathToFileURL } = require('url');
@@ -10,6 +10,7 @@ const fx = require('./lib/fx');
 const C = require('./lib/calc');
 const xlsx = require('./lib/xlsx');
 const importer = require('./lib/importer');
+const catalog = require('./lib/catalog');
 const stockx = require('./lib/stockx');
 
 const APP_NAME = 'Milda Stock Manager';
@@ -114,13 +115,80 @@ function restoreFrom(file) {
   openDb(); svc.addLog(db, 'zaloha', `Obnoveno ze zálohy ${path.basename(file)}`);
 }
 
+// ---- customer catalog: a folder or Cloudflare Pages ----
+const catOpts = () => ({ ...catalog.DEFAULTS, ...(settings().catalog || {}) });
+const cfConf = () => settings().cloudflare || {};
+// the API token is kept only encrypted by Windows (never readable in the database)
+function cfToken() {
+  const enc = cfConf().tokenEnc; if (!enc) return null;
+  try { return safeStorage.decryptString(Buffer.from(enc, 'base64')); } catch (_) { return null; }
+}
+// smaller copies of the product pictures for the web
+function catalogFiles() {
+  const data = catalog.catalogData(db); const html = catalog.renderCatalog(data, catOpts(), { imgBase: 'img/' });
+  const files = catalog.staticFiles(html);
+  for (const p of data.products) {
+    if (!p.image) continue;
+    const img = nativeImage.createFromPath(path.join(imgDir(), path.basename(p.image))); if (img.isEmpty()) continue;
+    const s = img.getSize(); const small = s.width > 700 ? img.resize({ width: 700, quality: 'best' }) : img;
+    files['img/' + p.image.replace(/\.[^.]+$/, '') + '.jpg'] = small.toJPEG(82);
+  }
+  // the page asks for the original name; pictures are always JPG
+  const fixed = Buffer.from(files['index.html'].toString().replace(/"image":"img\/([^"]+?)\.(png|webp|jpeg|gif)"/g, '"image":"img/$1.jpg"'));
+  files['index.html'] = fixed;
+  return { files, data };
+}
+// what the catalog shows, without its date line (a new day alone is no reason to publish again)
+const catalogHash = (files) => require('crypto').createHash('sha256').update(Object.entries(files).sort(([a], [b]) => a.localeCompare(b)).map(([k, v]) => k + catalog.assetHash(k === 'index.html' ? Buffer.from(v.toString().replace(/Aktualizováno [^<]+/, '')) : v, k)).join('|')).digest('hex');
+const CF = require('./lib/cloudflare').client((url, opts) => fetch(url, opts));
+async function cfConnect({ accountId, token }) {
+  accountId = String(accountId || '').trim(); token = String(token || '').trim() || cfToken();
+  if (!/^[a-f0-9]{32}$/i.test(accountId)) throw new Error('Account ID je 32 znaků dlouhý kód (najdeš ho v Cloudflare vpravo na stránce Workers & Pages).');
+  if (!token) throw new Error('Vlož API token.');
+  if (!safeStorage.isEncryptionAvailable()) throw new Error('Windows teď neumí token bezpečně uložit, zkus to po restartu aplikace.');
+  const conf = cfConf(); const project = conf.accountId === accountId && conf.project ? conf.project : catalog.projectName();
+  const url = await CF.ensureProject(accountId, token, project);
+  svc.setSettings(db, { cloudflare: { ...conf, accountId, project, url, tokenEnc: safeStorage.encryptString(token).toString('base64') } });
+  svc.addLog(db, 'katalog', `Katalog připojen ke Cloudflare (${project})`);
+  return catStatus();
+}
+let publishing = null;
+async function cfPublish({ quiet = false } = {}) {
+  if (publishing) return publishing;
+  publishing = (async () => {
+    const conf = cfConf(); const token = cfToken(); if (!conf.accountId || !conf.project || !token) throw new Error('Katalog ještě není připojený ke Cloudflare.');
+    const { files, data } = catalogFiles();
+    const dep = await CF.deploy(conf.accountId, token, conf.project, files);
+    svc.setSettings(db, { cloudflare: { ...cfConf(), lastPublished: new Date().toISOString(), lastHash: catalogHash(files), lastCount: data.products.length, lastDeployment: dep.url } });
+    svc.addLog(db, 'katalog', `Katalog zveřejněn: ${data.products.length} modelů, ${data.pieces} ks (nahráno ${dep.uploaded} nových souborů)`);
+    if (!quiet) send('data:changed', { what: 'catalog' });
+    return catStatus();
+  })();
+  try { return await publishing; } finally { publishing = null; }
+}
+function catStatus() {
+  const c = cfConf(); const data = catalog.catalogData(db);
+  return { products: data.products.length, pieces: data.pieces, noImage: data.products.filter(p => !p.image).length, opts: catOpts(),
+    cf: { connected: !!(c.accountId && c.project && c.tokenEnc), accountId: c.accountId || '', project: c.project || '', url: c.url || '', lastPublished: c.lastPublished || null, lastCount: c.lastCount || 0, auto: c.auto !== false } };
+}
+// hourly: publish again when the stock changed (only if switched on)
+async function catalogTick() {
+  try {
+    const c = cfConf(); if (!(c.accountId && c.project && c.tokenEnc) || c.auto === false) return;
+    if (catalogHash(catalogFiles().files) === c.lastHash) return;
+    await cfPublish({ quiet: true });
+  } catch (e) { logError('catalog', e); }
+}
+
 // ---- calendar reminders: checked every minute ----
 function remindTick() {
   try {
     const due = svc.dueReminders(db); if (!due.length) return;
-    svc.markRemindersNotified(db, due.map(r => r.id));
-    if (due.length === 1) notify(`Připomínka${due[0].time ? ' ' + due[0].time : ''}`, due[0].title + (due[0].note ? '\n' + due[0].note : ''), { page: 'calendar', date: due[0].date });
-    else notify(`${due.length} připomínky`, due.slice(0, 4).map(r => (r.time ? r.time + ' ' : '') + r.title).join('\n'), { page: 'calendar' });
+    svc.markRemindersNotified(db, due.map(r => ({ id: r.id, when: r.when })));
+    const head = (r) => r.when === 'week' ? `Za týden (${C.fmtDate(r.date)})` : r.when === 'day' ? 'Zítra' : 'Dnes';
+    const line = (r) => `${r.time ? r.time + ' ' : ''}${r.title}`;
+    if (due.length === 1) notify(`${head(due[0])}: připomínka`, line(due[0]) + (due[0].note ? '\n' + due[0].note : ''), { page: 'calendar', date: due[0].date });
+    else notify(`${due.length} připomínky`, due.slice(0, 4).map(r => `${head(r)}: ${line(r)}`).join('\n'), { page: 'calendar' });
     send('data:changed', { what: 'reminders' });
   } catch (e) { logError('reminders', e); }
 }
@@ -379,6 +447,29 @@ function registerIpc() {
   ipcMain.handle('sys:removeProductImage', (_, imageId) => { const r = svc.removeProductImage(db, imageId); if (r) removeFile(imgDir(), r.file); return r && r.product; });
   ipcMain.handle('sys:addReturnPhotos', async (_, returnId) => { let r = null; for (const f of await pickImages()) r = svc.addReturnPhoto(db, returnId, storeImage(f)); return r; });
   ipcMain.handle('sys:removeReturnPhoto', (_, photoId) => { const r = svc.removeReturnPhoto(db, photoId); if (r) removeFile(imgDir(), r.file); return r && r.ret; });
+  ipcMain.handle('sys:catalogStatus', () => catStatus());
+  ipcMain.handle('sys:catalogSaveOptions', (_, o) => { const k = Object.keys(catalog.DEFAULTS); svc.setSettings(db, { catalog: Object.fromEntries(k.map(x => [x, x in o ? o[x] : catOpts()[x]])) }); return catStatus(); });
+  ipcMain.handle('sys:catalogData', () => catalog.catalogData(db));
+  // preview in its own window, exactly as customers will see it (pictures straight from the app's folder)
+  ipcMain.handle('sys:catalogPreview', () => {
+    const f = path.join(app.getPath('temp'), 'milda-katalog-nahled.html');
+    fs.writeFileSync(f, catalog.renderCatalog(catalog.catalogData(db), catOpts(), { imgBase: pathToFileURL(imgDir()).href + '/' }));
+    const w = new BrowserWindow({ width: 1200, height: 860, title: 'Náhled katalogu', autoHideMenuBar: true, icon: path.join(__dirname, 'build', 'icon.png'), webPreferences: { contextIsolation: true, sandbox: true, javascript: true } });
+    w.webContents.setWindowOpenHandler(() => ({ action: 'deny' })); w.webContents.on('will-navigate', (e) => e.preventDefault());
+    w.loadFile(f); return true;
+  });
+  ipcMain.handle('sys:catalogExport', async () => {
+    const r = await dialog.showOpenDialog(win, { title: 'Kam uložit katalog', properties: ['openDirectory', 'createDirectory'] }); if (r.canceled || !r.filePaths[0]) return null;
+    const dir = path.join(r.filePaths[0], 'katalog'); const { files } = catalogFiles();
+    fs.rmSync(dir, { recursive: true, force: true });
+    for (const [k, v] of Object.entries(files)) { const f = path.join(dir, k); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, v); }
+    fs.writeFileSync(path.join(dir, '_headers'), catalog.HEADERS);
+    shell.showItemInFolder(path.join(dir, 'index.html')); return dir;
+  });
+  ipcMain.handle('sys:catalogConnect', (_, a) => cfConnect(a || {}));
+  ipcMain.handle('sys:catalogPublish', () => cfPublish());
+  ipcMain.handle('sys:catalogAuto', (_, on) => { svc.setSettings(db, { cloudflare: { ...cfConf(), auto: !!on } }); return catStatus(); });
+  ipcMain.handle('sys:catalogDisconnect', () => { const c = cfConf(); svc.setSettings(db, { cloudflare: { project: c.project, accountId: c.accountId } }); svc.addLog(db, 'katalog', 'Katalog odpojen od Cloudflare (stránka na Cloudflare zůstala)'); return catStatus(); });
   ipcMain.handle('sys:addSalePhotos', async (_, saleId) => { let r = null; for (const f of await pickImages()) r = svc.addSalePhoto(db, saleId, storeImage(f)); return r; });
   ipcMain.handle('sys:removeSalePhoto', (_, photoId) => { const r = svc.removeSalePhoto(db, photoId); if (r) removeFile(imgDir(), r.file); return r && r.sale; });
   ipcMain.handle('sys:deleteSales', (_, list, opts) => { const r = svc.deleteSales(db, list, opts || {}); for (const f of r.files) removeFile(imgDir(), f); return r.count; });
@@ -467,6 +558,7 @@ app.whenReady().then(() => {
   if (process.argv.includes('--hidden')) ensureTray();
   setTimeout(tick, 20000); setInterval(tick, 3600000);
   setTimeout(remindTick, 8000); setInterval(remindTick, 60000);
+  setTimeout(catalogTick, 60000); setInterval(catalogTick, 3600000);
 });
 app.on('activate', () => showWindow());
 app.on('before-quit', () => { quitting = true; });

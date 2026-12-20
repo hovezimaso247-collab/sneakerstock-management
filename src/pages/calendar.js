@@ -26,7 +26,7 @@ async function render(m, st, extra, alive) {
   const dayList = byDay.get(st.day) || [];
   const item = (r, showDate) => `<div class="rem c-${r.color} ${r.done ? 'done' : ''}" data-rem="${r.id}">
       <input type="checkbox" data-done="${r.id}" ${r.done ? 'checked' : ''} title="Hotovo">
-      <div class="sp"><b>${r.time ? `<span class="tm">${esc(r.time)}</span>` : ''}${esc(r.title)}</b>${showDate ? `<span class="small muted">${C.fmtDate(r.date)}</span>` : ''}${r.note ? `<p>${esc(r.note)}</p>` : ''}</div>
+      <div class="sp"><b>${r.time ? `<span class="tm">${esc(r.time)}</span>` : ''}${esc(r.title)}</b>${r.remind_week || r.remind_day ? `<span class="small muted">🔔 ${[r.remind_week ? 'týden' : '', r.remind_day ? 'den' : ''].filter(Boolean).join(' a ')} předem</span>` : ''}${showDate ? `<span class="small muted">${C.fmtDate(r.date)}</span>` : ''}${r.note ? `<p>${esc(r.note)}</p>` : ''}</div>
       <button class="btn sm ghost" data-edit="${r.id}" title="Upravit">${ic('edit')}</button></div>`;
   m.innerHTML = `
     <div class="top"><div><h1>Kalendář</h1><p>Připomínky a úkoly. Upozornění přijde v nastavený čas, bez času ráno v 8:00.</p></div><span class="sp"></span>
@@ -69,12 +69,28 @@ function remDialog(r, done) {
       <label class="f">Barva<select name="color">${COLORS.map(([v, l]) => `<option value="${v}" ${v === (r.color || 'yellow') ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
       <label class="f" style="grid-column:span 3">Poznámka<textarea name="note">${esc(r.note || '')}</textarea></label>
       <label class="check" style="grid-column:span 3"><input type="checkbox" name="notify" ${r.notify === 0 ? '' : 'checked'}> Upozornit (v zadaný čas, bez času ráno v 8:00)</label>
+      <div style="grid-column:span 3" class="row" data-ahead>
+        <label class="check"><input type="checkbox" name="remind_week" ${r.remind_week ? 'checked' : ''}> Připomenout <b>týden</b> předem</label>
+        <label class="check"><input type="checkbox" name="remind_day" ${r.remind_day ? 'checked' : ''}> Připomenout <b>den</b> předem</label></div>
+      <label class="f" style="grid-column:span 3">Zkopírovat i na stejný den v dalších měsících
+        <div class="row" style="flex-wrap:nowrap"><input type="number" name="copy_months" min="0" max="36" value="0" style="width:90px"><span class="muted small" data-copyinfo>měsíců (0 = nekopírovat)</span></div></label>
       ${isNew ? '' : `<label class="check" style="grid-column:span 3"><input type="checkbox" name="done" ${r.done ? 'checked' : ''}> Hotovo</label>`}
     </div>
     <div class="foot">${isNew ? '' : `<button class="btn danger ghost" data-del>${ic('trash')}Smazat</button>`}<span class="sp"></span><button class="btn" data-close>Zrušit</button><button class="btn primary" data-save>${isNew ? 'Přidat' : 'Uložit'}</button></div>`,
   (root, close) => {
     $('[data-close]', root).onclick = close;
-    onSave($('[data-save]', root), async () => { await call('saveReminder', { ...(isNew ? {} : { id: r.id }), ...formData(root) }); toast(isNew ? 'Připomínka přidána' : 'Uloženo'); close(); window.App.updateBadge && window.App.updateBadge(); done(); });
+    const cm = $('[name=copy_months]', root), info = $('[data-copyinfo]', root), dt = $('[name=date]', root);
+    const showInfo = () => { const n = Math.round(Number(cm.value) || 0); if (n < 1) { info.textContent = 'měsíců (0 = nekopírovat)'; return; }
+      const [y, m, d] = (dt.value || C.isoDay()).split('-').map(Number); const t = new Date(y, m - 1 + n, 1); const last = new Date(t.getFullYear(), t.getMonth() + 1, 0).getDate();
+      info.textContent = `měsíců: ${d}. den každého měsíce, poslední ${Math.min(d, last)}. ${t.getMonth() + 1}. ${t.getFullYear()}${d > 28 ? ' (v kratších měsících poslední den)' : ''}`; };
+    cm.oninput = showInfo; dt.onchange = showInfo;
+    const nt = $('[name=notify]', root); const syncAhead = () => $$('[data-ahead] input', root).forEach(i => { i.disabled = !nt.checked; }); nt.onchange = syncAhead; syncAhead();
+    onSave($('[data-save]', root), async () => {
+      const d = formData(root); const n = Math.round(Number(d.copy_months) || 0); delete d.copy_months;
+      if (!d.notify) { d.remind_week = false; d.remind_day = false; }
+      const saved = await call('saveReminder', { ...(isNew ? {} : { id: r.id }), ...d });
+      if (n > 0) await call('copyReminderMonths', saved.id, n);
+      toast(n > 0 ? `Uloženo a zkopírováno na ${n} dalších měsíců` : isNew ? 'Připomínka přidána' : 'Uloženo'); close(); window.App.updateBadge && window.App.updateBadge(); done(); });
     const del = $('[data-del]', root); if (del) del.onclick = async () => { if (await confirmBox('Smazat připomínku?', esc(r.title), { ok: 'Smazat', danger: true })) { await call('deleteReminder', r.id); close(); toast('Smazáno'); window.App.updateBadge && window.App.updateBadge(); done(); } };
   });
 }
