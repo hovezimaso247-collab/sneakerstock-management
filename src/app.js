@@ -5,7 +5,7 @@ const { $, $$, esc, ic, api, refs, loadRefs, toast } = window.U;
 
 const PAGES = [
   ['dashboard', 'Přehled', 'home'], ['stock', 'Sklad', 'box'], ['warehouses', 'Sklady', 'wh'], ['purchases', 'Nákupy', 'cart'], ['expenses', 'Náklady', 'receipt'], ['sales', 'Prodeje', 'coin'], ['returns', 'Vratky', 'ret'], ['calendar', 'Kalendář', 'cal'],
-  '-', ['listings', 'Inzeráty', 'tag', true], ['stats', 'Statistiky', 'stats', true], ['import', 'Import/export', 'sheet'], ['catalog', 'Katalog', 'globe'],
+  '-', ['listings', 'Inzeráty', 'tag', true], ['stats', 'Statistiky', 'stats'], ['import', 'Import/export', 'sheet'], ['catalog', 'Katalog', 'globe'],
   '-', ['log', 'Log aktivit', 'list'], ['settings', 'Nastavení', 'gear'],
 ];
 const SOON = {

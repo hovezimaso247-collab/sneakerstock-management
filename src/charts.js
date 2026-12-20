@@ -89,5 +89,23 @@
     host.appendChild(f.s);
   }
 
-  window.Charts = { bars, area, lines, short };
+  // revenue as wide bars with profit as a narrower bar inside (red when a period ended in a loss)
+  function combo(host, items, { height = 240, fmtY } = {}) {
+    host.innerHTML = ''; if (!items.length) return;
+    const f = frame(host, height, Math.max(0, ...items.map(i => Math.max(i.a || 0, i.b || 0))), fmtY);
+    const bw = f.iw / items.length; const gap = Math.min(6, bw * 0.25);
+    items.forEach((it, i) => {
+      const w0 = Math.min(Math.max(1, bw - gap), 64); const x = f.pad.l + i * bw + (bw - w0) / 2; const H = (v) => Math.max(Math.abs(v) / f.top * f.ih, v ? 2 : 0);
+      const g = el('g', {}, f.s);
+      const ra = H(it.a || 0); el('rect', { x, y: f.pad.t + f.ih - Math.max(ra, 2), width: w0, height: Math.max(ra, 2), rx: Math.min(4, w0 / 2), class: 'bar' + (it.a ? '' : ' zero'), style: `animation-delay:${Math.min(i * 14, 400)}ms` }, g);
+      if (it.b) { const w1 = Math.max(1, w0 * 0.5); const rb = Math.min(H(it.b), f.ih); el('rect', { x: x + (w0 - w1) / 2, y: f.pad.t + f.ih - rb, width: w1, height: rb, rx: Math.min(3, w1 / 2), class: 'bar2' + (it.b < 0 ? ' neg' : '') }, g); }
+      const hit = el('rect', { x: f.pad.l + i * bw, y: f.pad.t, width: bw, height: f.ih, fill: 'transparent' }, g);
+      hit.addEventListener('mousemove', e => showTip(e, it.tip || it.label)); hit.addEventListener('mouseleave', hideTip);
+    });
+    const every = Math.ceil(items.length / Math.max(2, Math.floor(f.iw / 64)));
+    xLabels(f, items, i => f.pad.l + i * bw + bw / 2, every);
+    host.appendChild(f.s);
+  }
+
+  window.Charts = { bars, area, lines, combo, short };
 })();

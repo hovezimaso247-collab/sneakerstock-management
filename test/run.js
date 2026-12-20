@@ -424,6 +424,27 @@ const throwsMsg = (fn, re) => assert.throws(fn, (e) => re.test(e.message));
     await assert.rejects(() => bad.deploy('acc', 'X', 'p', files), /odmítl token/);
     ok('zveřejnění na Cloudflare Pages: projekt, nahrání jen změněných souborů, chybný token');
   })();
+  // ---- 2.0: statistics ----
+  {
+    const ds = new Db(':memory:'); S._seed(ds);
+    const a = S.addItems(ds, { sku: 'ST-1', name: 'Bota A', brand: 'Nike', bought_at: '2026-10-01', lines: [{ size: '42', qty: 3, purchase_price: '1000' }] });
+    const b = S.addItems(ds, { sku: 'ST-2', name: 'Bota B', brand: 'Adidas', bought_at: '2026-11-20', lines: [{ size: '44', purchase_price: '2000' }] });
+    S.sellItem(ds, { item_id: a[0], channel_id: 1, price: '2000', date: '2026-11-15' });  // previous period
+    S.sellItem(ds, { item_id: a[1], channel_id: 1, price: '2500', date: '2026-12-05' });
+    S.sellItem(ds, { item_id: b[0], channel_id: 2, price: '1500', date: '2026-12-10' });  // a loss
+    S.saveExpense(ds, { date: '2026-12-03', category: 'Krabice', amount: '300' });
+    const st = S.stats(ds, { from: '2026-12-01', to: '2026-12-20' });
+    assert.equal(st.totals.count, 2); assert.equal(st.totals.revenue, 400000); assert.equal(st.totals.profit, 100000);
+    assert.equal(st.totals.net, 70000); assert.equal(st.totals.avgPrice, 200000);
+    assert.equal(st.prev.count, 1); assert.equal(st.prevTo, '2026-11-30'); assert.equal(st.prevFrom, '2026-11-11');
+    assert.equal(st.totals.avgDays, Math.round((65 + 20) / 2)); // bought 1.10. sold 5.12. = 65 days, 20.11. → 10.12. = 20 days
+    assert.equal(st.series.unit, 'day'); assert.equal(st.series.points.length, 20);
+    assert.deepEqual(st.by.brand.map(x => [x.label, x.profit]), [['Nike', 150000], ['Adidas', -50000]]);
+    assert.deepEqual(st.by.size.map(x => x.label), ['42', '44']);
+    assert.equal(st.stock.count, 1); assert.equal(st.stock.byBrand[0].label, 'Nike');
+    assert.equal(S.stats(ds, { from: '2026-01-01', to: '2026-12-20' }).series.unit, 'month');
+    ok('statistiky: součty, srovnání s předchozím obdobím, doba prodeje, rozpad, stáří skladu');
+  }
   // ---- picture search helpers (StockX, 360°, GOAT) ----
   {
     const X = require('../lib/stockx');
