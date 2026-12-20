@@ -239,6 +239,38 @@ const throwsMsg = (fn, re) => assert.throws(fn, (e) => re.test(e.message));
     S.deleteExpense(d2, E.rows[0].id); assert.equal(S.listExpenses(d2, {}).rows.length, 1);
     ok('náklady: Kč i €, kategorie, součty, zisk po nákladech v přehledu');
   }
+  // ---- tracking numbers, shipped tick, new return steps ----
+  {
+    const d3 = new Db(':memory:'); S._seed(d3);
+    const it3 = S.addItems(d3, { sku: 'T1', name: 'Track bota', size: '43', purchase_price: '1000', condition: 'nove' })[0];
+    const sl = S.sellItem(d3, { item_id: it3, channel_id: 1, price: '2000', tracking_no: 'Z 123 456 7890' });
+    assert.equal(S.getSale(d3, sl.id).tracking_no, 'Z1234567890'); assert.equal(C.trackingUrl('Z1234567890'), 'https://tracking.packeta.com/cs/?id=Z1234567890');
+    S.setSaleShipped(d3, sl.id, true); assert.equal(S.getSale(d3, sl.id).ship_status, 'odeslano'); assert.equal(S.getItem(d3, it3).status, 'odeslano');
+    S.setSaleShipped(d3, sl.id, false); assert.equal(S.getSale(d3, sl.id).ship_status, 'ceka');
+    let rt = S.createReturn(d3, { sale_id: sl.id, reason: 'velikost', tracking_no: 'RR123456789CZ', carrier: 'cpost' });
+    for (const st of ['schvaleno', 'stitek', 'na_ceste', 'prijato']) rt = S.updateReturn(d3, rt.id, { status: st });
+    assert.equal(rt.tracking_no, 'RR123456789CZ'); assert.ok(rt.received_at);
+    const pu3 = S.savePurchase(d3, { date: '2026-12-01', warehouse_id: 1, tracking_no: '1Z999AA10123456784', lines: [{ sku: 'T2', name: 'Nákup bota', size: '42', unit_price: '500' }] });
+    assert.equal(S.getPurchase(d3, pu3.id).tracking_no, '1Z999AA10123456784');
+    ok('sledovací čísla u prodeje, vratky a nákupu, odkaz na dopravce, odesláno ano/ne, nové kroky vratky');
+  }
+  // ---- picture search helpers (StockX, 360°, GOAT) ----
+  {
+    const X = require('../lib/stockx');
+    const p = { sku: 'FD9871-400', name: 'Nike Air Max Plus Blue Topaz Gold' };
+    assert.equal(X.verify({ style: 'FD9871-400', title: '' }, p), true);
+    const urls = X.imageUrls({ og: '', img: 'https://images.stockx.com/360/Nike-X/Images/Nike-X/Lv2/img01.jpg?w=576', frames: ['https://images.stockx.com/360/Nike-X/Images/Nike-X/Lv2/img01.jpg'] }, 'https://stockx.com/nike-x');
+    assert.ok(/\/360\/.*img01\.jpg$/.test(urls[0])); assert.ok(/Nike-X-Product\.jpg/.test(urls[urls.length - 1]));
+    assert.ok(/^https:\/\/images\.stockx\.com\/images\/Nike-Air-Max-Plus-Product/.test(X.imageUrls({ og: 'https://images.stockx.com/images/Nike-Air-Max-Plus-Product.jpg?x=1' }, null)[0]));
+    const tiles = [{ name: 'Nike Air Max Plus White', href: 'https://www.goat.com/sneakers/air-max-plus-604133-139' }, { name: "Nike Wmns Air Max Plus 'University Blue Topaz Gold'", href: 'https://www.goat.com/sneakers/wmns-air-max-plus-university-blue-topaz-gold-fd9871-400', img: 'https://image.goat.com/x.jpg' }];
+    const gc = X.goatCandidates(tiles, p); assert.equal(gc.length, 1); assert.ok(gc[0].href.endsWith('fd9871-400'));
+    assert.equal(X.goatVerify({ title: "Buy Nike Wmns Air Max Plus 'University Blue Topaz Gold' - FD9871 400 | GOAT" }, p, ''), true);
+    assert.equal(X.goatVerify({ title: 'Buy Nike Air Max Plus White - 604133 139 | GOAT' }, p, 'https://www.goat.com/sneakers/air-max-plus-604133-139'), false);
+    assert.equal(X.goatImage({ og: 'https://image.goat.com/og.jpg' }, null), 'https://image.goat.com/og.jpg');
+    assert.equal(X.goatImage({ og: '', img: '' }, gc[0]), 'https://image.goat.com/x.jpg');
+    for (const k of ['SEARCH_JS', 'PRODUCT_JS', 'RECT_JS', 'GOAT_SEARCH_JS', 'GOAT_PRODUCT_JS']) new Function('return ' + X[k]);
+    ok('hledání obrázků: 360° snímky ze StockX a záloha přes GOAT podle SKU');
+  }
   // ---- colours of rows ----
   { const X = require('../lib/xlsx'); assert.equal(X.colorName('#FF0000'), 'red'); assert.equal(X.colorName('#FFC000'), 'orange'); assert.equal(X.colorName('#A9D18E'), 'green'); assert.equal(X.colorName('#FFFFFF'), null);
     ok('barvy řádků: červená, oranžová, zelená, bílá se ignoruje'); }

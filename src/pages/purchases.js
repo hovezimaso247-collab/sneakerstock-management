@@ -1,7 +1,7 @@
 // Nákupy: a purchase with its lines creates the pieces in the chosen warehouse; receipt as attachment.
 (function () {
 'use strict';
-const { C, api, $, $$, esc, kc, num, ic, toast, call, sys, modal, confirmBox, formData, onSave, refs, loadRefs, mainWh, opts, whOptions, mapOpts, datalists, statusPill, prodCell, periodControl, wirePeriod, rangeOf, onType } = window.U;
+const { trackingFields, trackLink, C, api, $, $$, esc, kc, num, ic, toast, call, sys, modal, confirmBox, formData, onSave, refs, loadRefs, mainWh, opts, whOptions, mapOpts, datalists, statusPill, prodCell, periodControl, wirePeriod, rangeOf, onType } = window.U;
 
 const GRID = 'grid-template-columns:1.1fr 1.6fr 1fr .9fr .55fr .9fr 1.1fr 28px';
 const lineRow = (l = {}) => `<div class="ln" style="${GRID}">
@@ -17,6 +17,7 @@ function newDialog(done) {
       <label class="f">Datum nákupu <b>*</b><input type="date" name="date" value="${C.isoDay()}"></label>
       <label class="f">Dodavatel<input type="text" name="supplier" list="dl-suppliers" placeholder="např. Footshop, raffle, soukromník"></label>
       <label class="f">Cílový sklad <b>*</b><select name="warehouse_id">${whOptions(mainWh()?.id)}</select></label>
+      ${trackingFields({})}
       <label class="f wide" style="grid-column:span 2">Poznámka<input type="text" name="note"></label>
       <label class="f">Doklad<div class="row"><button class="btn sm" data-att type="button">${ic('clip')}Přiložit</button><span class="small muted" data-attname>žádný</span></div></label>
     </div>
@@ -52,6 +53,7 @@ async function detailDialog(id, done) {
     <p class="muted" style="margin-top:-8px">${num(pu.items.length)} ks za ${kc(pu.total)} · sklad ${esc(pu.warehouse_name)}</p>
     <div class="form three"><label class="f">Datum<input type="date" name="date" value="${esc(pu.date)}"></label><label class="f">Dodavatel<input type="text" name="supplier" value="${esc(pu.supplier || '')}"></label>
       <label class="f">Doklad<div class="row">${pu.attachment ? `<button class="btn sm" data-open type="button">${ic('clip')}${esc(pu.attachment_name || 'Otevřít')}</button>` : '<span class="muted small">žádný</span>'}<button class="btn sm ghost" data-att type="button">${pu.attachment ? 'Vyměnit' : 'Přiložit'}</button></div></label>
+      ${trackingFields(pu)}
       <label class="f wide">Poznámka<input type="text" name="note" value="${esc(pu.note || '')}"></label></div>
     <h3 class="sec">Kusy</h3>
     <div class="tablewrap"><table class="t"><thead><tr><th>Produkt</th><th>Vel.</th><th>Stav zboží</th><th>Status</th><th>Sklad teď</th><th class="n">Cena</th></tr></thead><tbody>
@@ -75,8 +77,8 @@ async function render(m, st, extra, alive) {
   m.innerHTML = `
     <div class="top"><div><h1>Nákupy</h1><p>${num(L.rows.length)} nákupů · ${num(L.items)} ks · ${kc(L.total)}</p></div><span class="sp"></span><button class="btn primary" id="new">${ic('plus')}Nový nákup</button></div>
     <div class="toolbar">${periodControl(st, 'pu')}<select id="f-wh">${whOptions(st.wh, 'Všechny sklady', { all: true })}</select><input type="search" id="f-q" placeholder="Dodavatel, produkt, SKU…" value="${esc(st.q || '')}"></div>
-    ${L.rows.length ? `<div class="tablewrap"><table class="t"><thead><tr><th>Datum</th><th>Dodavatel</th><th>Sklad</th><th class="n">Kusů</th><th class="n">Celkem</th><th>Doklad</th><th>Poznámka</th></tr></thead><tbody>
-      ${L.rows.map(p => `<tr class="click" data-id="${p.id}"><td>${C.fmtDate(p.date)}</td><td><b>${esc(p.supplier || '–')}</b></td><td>${esc(p.warehouse_name)}</td><td class="n">${num(p.items)}</td><td class="n">${kc(p.total)}</td><td>${p.attachment ? ic('clip').replace('<svg', '<svg width="16" height="16"') : ''}</td><td class="small muted">${esc(p.note || '')}</td></tr>`).join('')}
+    ${L.rows.length ? `<div class="tablewrap"><table class="t"><thead><tr><th>Datum</th><th>Dodavatel</th><th>Sklad</th><th class="n">Kusů</th><th class="n">Celkem</th><th>Doklad</th><th>Zásilka</th><th>Poznámka</th></tr></thead><tbody>
+      ${L.rows.map(p => `<tr class="click" data-id="${p.id}"><td>${C.fmtDate(p.date)}</td><td><b>${esc(p.supplier || '–')}</b></td><td>${esc(p.warehouse_name)}</td><td class="n">${num(p.items)}</td><td class="n">${kc(p.total)}</td><td>${p.attachment ? ic('clip').replace('<svg', '<svg width="16" height="16"') : ''}</td><td>${p.tracking_no ? trackLink(p.tracking_no, p.carrier) : ''}</td><td class="small muted">${esc(p.note || '')}</td></tr>`).join('')}
     </tbody></table></div>` : `<div class="panel empty"><h3>Zatím žádné nákupy</h3><p>Nákup zaeviduje zboží rovnou do vybraného skladu, i víc produktů a velikostí najednou.</p></div>`}`;
   const rerender = () => window.App.refresh();
   wirePeriod(m, st, 'pu', rerender);

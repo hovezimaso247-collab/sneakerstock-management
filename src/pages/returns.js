@@ -1,7 +1,7 @@
 // Vratky: list with filters, return detail with its steps, goods check, photos and return statistics.
 (function () {
 'use strict';
-const { kc0, signKc0, C, api, $, $$, esc, kc, num, pct, ic, toast, call, sys, modal, confirmBox, formData, onSave, refs, loadRefs, opts, whOptions, chOptions, mapOpts, listOpts, prodCell, retPill, moneyIn, periodControl, wirePeriod, rangeOf, onType, signKc } = window.U;
+const { trackingFields, trackLink, kc0, signKc0, C, api, $, $$, esc, kc, num, pct, ic, toast, call, sys, modal, confirmBox, formData, onSave, refs, loadRefs, opts, whOptions, chOptions, mapOpts, listOpts, prodCell, retPill, moneyIn, periodControl, wirePeriod, rangeOf, onType, signKc } = window.U;
 
 const moneyRow = (r = {}, cur = 'CZK') => `
   <label class="f">Vráceno zákazníkovi (${cur})<input type="text" name="refund" inputmode="decimal" value="${esc(moneyIn(r.refund || null))}"></label>
@@ -31,9 +31,10 @@ async function newReturnDialog(saleId, done) {
     <div class="form three">
       <label class="f">Datum nahlášení<input type="date" name="reported_at" value="${C.isoDay()}"></label>
       <label class="f">Důvod <b>*</b><select name="reason">${mapOpts(C.REASONS, '', 'Vyber…')}</select></label>
-      <label class="f">Stav vratky<select name="status">${mapOpts(Object.fromEntries(Object.entries(C.RETURN_STATUSES).filter(([k]) => ['nahlaseno', 'na_ceste', 'prijato'].includes(k))), 'nahlaseno')}</select></label>
+      <label class="f">Stav vratky<select name="status">${mapOpts(Object.fromEntries(Object.entries(C.RETURN_STATUSES).filter(([k]) => ['nahlaseno', 'schvaleno', 'stitek', 'na_ceste', 'prijato'].includes(k))), 'nahlaseno')}</select></label>
       <label class="f wide">Poznámka k důvodu<input type="text" name="reason_note"></label>
       ${moneyRow({ refund: sale.price }, sale.currency)}
+      ${trackingFields({})}
       <label class="f">Kam se zboží vrátí<select name="warehouse_id">${whOptions(sale.warehouse_id && refs.warehouses.some(w => w.id === sale.warehouse_id) ? sale.warehouse_id : window.U.mainWh()?.id)}</select></label>
       <label class="f wide">Poznámka<input type="text" name="note"></label></div>
     <div class="preview" data-impact></div>` : `
@@ -74,6 +75,7 @@ async function retDialog(id, done) {
       <label class="f">Datum přijetí zboží<input type="date" name="received_at" value="${esc(r.received_at || '')}"></label>
       <label class="f">Důvod<select name="reason">${mapOpts(C.REASONS, r.reason)}</select></label>
       <label class="f wide">Poznámka k důvodu<input type="text" name="reason_note" value="${esc(r.reason_note || '')}"></label>
+      ${trackingFields(r)}
       ${moneyRow(r, r.currency)}
     </div>
     <h3 class="sec">Kontrola zboží</h3>
@@ -143,7 +145,7 @@ async function render(m, st, extra, alive) {
     ${st.status === 'otevrene' ? '<p class="small muted" style="margin:-4px 0 10px">Otevřené vratky se ukazují všechny bez ohledu na období. Statistiky nahoře a dole jsou za vybrané období podle data prodeje.</p>' : ''}
     ${L.rows.length ? `<div class="tablewrap"><table class="t"><thead><tr><th>Nahlášeno</th><th>Produkt</th><th>Vel.</th><th>Kanál</th><th>Důvod</th><th>Stav</th><th>Zboží</th><th class="n">Vráceno</th><th class="n">Dopad</th></tr></thead><tbody>
       ${L.rows.map(x => `<tr class="click" data-id="${x.id}"><td class="small">${C.fmtDate(x.reported_at)}${x.order_no ? `<br><span class="muted">${esc(x.order_no)}</span>` : ''}</td><td>${prodCell(x)}</td><td><b>${esc(x.size || '')}</b></td><td>${esc(x.channel_name || '–')}</td>
-        <td class="small">${esc(C.REASONS[x.reason])}</td><td>${window.U.retPill(x.status)}${x.stuck ? ` <span class="pill bad" title="Stav se nezměnil ${C.daysBetween(x.status_at, C.isoDay())} dní">${C.daysBetween(x.status_at, C.isoDay())} dní</span>` : ''}</td>
+        <td class="small">${esc(C.REASONS[x.reason])}</td><td>${window.U.retPill(x.status)}${x.tracking_no ? `<br>${trackLink(x.tracking_no, x.carrier)}` : ''}${x.stuck ? ` <span class="pill bad" title="Stav se nezměnil ${C.daysBetween(x.status_at, C.isoDay())} dní">${C.daysBetween(x.status_at, C.isoDay())} dní</span>` : ''}</td>
         <td class="small">${x.goods_state ? esc(C.GOODS[x.goods_state].split(' (')[0]) : '<span class="muted">–</span>'}</td><td class="n">${kc(x.refund, x.currency)}</td><td class="n">${signKc(x.impact)}</td></tr>`).join('')}
       </tbody></table></div>` : `<div class="panel empty"><h3>${st.status === 'otevrene' ? 'Žádné otevřené vratky' : 'Žádné vratky'}</h3><p>Vratku založíš tlačítkem nahoře nebo v detailu prodeje.</p></div>`}
     <div class="cols three">
@@ -164,7 +166,7 @@ async function render(m, st, extra, alive) {
   bind('#f-status', 'status'); bind('#f-reason', 'reason'); bind('#f-ch', 'ch'); bind('#f-brand', 'brand');
   onType($('#f-q', m), (v) => { st.q = v; rerender().then(() => { const q = $('#f-q'); if (q) { q.focus(); q.setSelectionRange(q.value.length, q.value.length); } }); });
   $('#new', m).onclick = () => newReturnDialog(null, rerender);
-  $$('tr[data-id]', m).forEach(tr => tr.onclick = () => retDialog(+tr.dataset.id, rerender));
+  $$('tr[data-id]', m).forEach(tr => tr.onclick = (e) => e.target.closest('a') ? null : retDialog(+tr.dataset.id, rerender));
 }
 const rateList = (rows) => rows.filter(x => x.sales || x.returns).length ? `<div class="list">${rows.filter(x => x.sales || x.returns).slice(0, 10).map(x => `<div class="li"><span class="sp">${esc(x.label)}</span><span class="muted small">${x.returns} z ${x.sales}</span><b>${pct(x.rate, 1)}</b></div>`).join('')}</div>` : '<p class="muted small">Zatím žádné prodeje.</p>';
 const MN = ['led', 'úno', 'bře', 'dub', 'kvě', 'čvn', 'čvc', 'srp', 'zář', 'říj', 'lis', 'pro'];

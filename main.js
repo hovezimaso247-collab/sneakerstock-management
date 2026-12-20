@@ -178,7 +178,28 @@ async function readPage(w, url, script, timeout = 15000) {
   }
   return r;
 }
-async function findImageFor(w, p) {
+// a window that draws pictures (offscreen), used to photograph a 360° viewer when no picture can be downloaded
+function shotWindow() {
+  const w = new BrowserWindow({ show: false, width: 1280, height: 1000, webPreferences: { offscreen: true, partition: 'persist:stockx', backgroundThrottling: false, contextIsolation: true, sandbox: true } });
+  w.webContents.setUserAgent(`Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${process.versions.chrome} Safari/537.36`);
+  w.webContents.setAudioMuted(true); w.webContents.setWindowOpenHandler(() => ({ action: 'deny' })); w.webContents.setFrameRate(10);
+  return w;
+}
+async function screenshotImage(href) {
+  let w = null;
+  try {
+    w = shotWindow();
+    const rect = await readPage(w, href, stockx.RECT_JS, 20000); if (!rect || !rect.ready) return null;
+    await sleep(1800); // let the viewer finish drawing after scrolling
+    const r2 = await w.webContents.executeJavaScript(stockx.RECT_JS, true).catch(() => null) || rect;
+    const img = await w.webContents.capturePage({ x: r2.x, y: r2.y, width: r2.width, height: r2.height });
+    if (!img || img.isEmpty()) return null;
+    const jpg = img.toJPEG(90); if (jpg.length < 8000) return null; // blank picture
+    return storeImageBuffer(jpg);
+  } catch (e) { logError('images-shot', e); return null; }
+  finally { try { w && w.destroy(); } catch (_) {} }
+}
+async function fromStockx(w, p) {
   const q = stockx.hasRealSku(p.sku) ? p.sku : p.name;
   const s = await readPage(w, stockx.searchUrl(q), stockx.SEARCH_JS);
   if (!s) return { stop: true };
@@ -188,14 +209,35 @@ async function findImageFor(w, p) {
     const page = await readPage(w, c.href, stockx.PRODUCT_JS);
     if (!page) return { stop: true }; if (page.blocked) return { blocked: true };
     if (!stockx.verify(page, p)) continue;
-    // product confirmed: its main picture, or the picture named after the product address
-    let lastErr = null;
-    for (const url of [stockx.imageUrl(page), stockx.imageFromHref(c.href)].filter(Boolean)) {
-      try { return { file: await downloadImage(url), url: c.href }; } catch (e) { lastErr = e.message; }
-    }
-    return { error: lastErr || 'obrázek se nepodařilo stáhnout' };
+    // product confirmed: its main picture, a 360° frame, the picture named after the address, then a screenshot
+    for (const url of stockx.imageUrls(page, c.href)) { try { return { file: await downloadImage(url), url: c.href, from: 'StockX' }; } catch (_) {} }
+    const shot = await screenshotImage(c.href); if (shot) return { file: shot, url: c.href, from: 'StockX (snímek)' };
+    return { error: 'na StockX se obrázek nedal uložit' };
   }
   return { none: true };
+}
+async function fromGoat(w, p) {
+  const q = stockx.hasRealSku(p.sku) ? p.sku : p.name;
+  const s = await readPage(w, stockx.goatSearchUrl(q), stockx.GOAT_SEARCH_JS);
+  if (!s) return { stop: true };
+  if (s.blocked) return { error: 'GOAT hledání zablokoval' };
+  for (const c of stockx.goatCandidates(s.tiles, p)) {
+    await sleep(700 + Math.random() * 600);
+    const page = await readPage(w, c.href, stockx.GOAT_PRODUCT_JS);
+    if (!page) return { stop: true }; if (page.blocked) return { error: 'GOAT hledání zablokoval' };
+    if (!stockx.goatVerify(page, p, c.href)) continue;
+    const url = stockx.goatImage(page, c); if (!url) return { error: 'na GOAT produkt bez fotky' };
+    try { return { file: await downloadImage(url), url: c.href, from: 'GOAT' }; } catch (e) { return { error: e.message }; }
+  }
+  return { none: true };
+}
+// StockX first; when it has nothing usable (or blocks), GOAT
+async function findImageFor(w, p) {
+  const a = await fromStockx(w, p).catch(e => ({ error: e.message }));
+  if (a.file || a.stop) return a;
+  const b = await fromGoat(w, p).catch(e => ({ error: e.message }));
+  if (b.file || b.stop) return b;
+  return { blocked: a.blocked && !b.none, error: a.blocked ? 'StockX zablokoval, na GOAT nenalezeno' : b.error || a.error || 'na StockX ani GOAT nenalezeno' };
 }
 async function runImageJob(opts = {}) {
   const list = opts.productIds && opts.productIds.length ? opts.productIds.map(id => svc.getProduct(db, id)).filter(p => !p.images.length || opts.force)
@@ -210,15 +252,16 @@ async function runImageJob(opts = {}) {
       job.current = p.name; push();
       const r = await findImageFor(w, p).catch(e => ({ error: e.message }));
       if (r.stop) break;
-      if (r.blocked) { job.state = 'blocked'; break; }
+      if (r.blocked) { job.blocked = (job.blocked || 0) + 1; if (job.blocked >= 3 && !job.found) { job.state = 'blocked'; break; } }
+      else job.blocked = 0;
       if (r.file) { svc.addProductImage(db, p.id, r.file); job.found++; }
-      else { svc.markImageMiss(db, p.id, r.error || 'nenalezeno'); job.missed.push({ id: p.id, name: p.name, sku: p.sku, reason: r.error || 'na StockX nenalezeno' }); }
+      else { svc.markImageMiss(db, p.id, r.error || 'nenalezeno'); job.missed.push({ id: p.id, name: p.name, sku: p.sku, reason: r.error || 'nenalezeno' }); }
       job.done++; push();
       await sleep(1200 + Math.random() * 1300);
     }
     if (job.state === 'running') job.state = job.stop ? 'stopped' : 'done';
   } catch (e) { logError('images', e); job.state = 'error'; job.error = e.message; }
-  finally { try { w && w.destroy(); } catch (_) {} job.current = ''; push(); svc.addLog(db, 'produkt', `Dohledání obrázků: nalezeno ${job.found} z ${job.done}${job.state === 'blocked' ? ', StockX hledání zastavil' : ''}`); imgJob = null; }
+  finally { try { w && w.destroy(); } catch (_) {} job.current = ''; push(); svc.addLog(db, 'produkt', `Dohledání obrázků: nalezeno ${job.found} z ${job.done}${job.state === 'blocked' ? ', hledání se zablokovalo' : ''}`); imgJob = null; }
 }
 
 const removeFile = (dir, name) => { if (!name) return; try { fs.unlinkSync(path.join(dir, path.basename(name))); } catch (_) {} };

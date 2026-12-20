@@ -110,6 +110,16 @@ document.addEventListener('change', (e) => {
   const h = box.querySelector('input[type=hidden]'); h.value = C.normCondition(flags); h.dispatchEvent(new Event('input', { bubbles: true }));
   const none = box.querySelector('[data-condnone]'); if (none) none.style.display = flags.length ? 'none' : '';
 });
+// parcel tracking: number + carrier, "Sledovat" opens the carrier's page
+const trackingFields = (o = {}) => `<label class="f">Sledovací číslo zásilky<div class="row" style="flex-wrap:nowrap"><input type="text" name="tracking_no" value="${esc(o.tracking_no || '')}" placeholder="např. Z1234567890"><button type="button" class="btn sm" data-track title="Otevřít sledování u dopravce">${ic('link')}Sledovat</button></div></label>
+  <label class="f">Dopravce<select name="carrier">${opts(Object.entries(C.CARRIERS), o.carrier || 'auto')}</select></label>`;
+const trackLink = (no, carrier) => { const u = C.trackingUrl(no, carrier); return u ? `<a href="#" class="trk" data-trackurl="${esc(u)}" title="Sledovat zásilku ${esc(no)}">${ic('link')}${esc(no)}</a>` : ''; };
+document.addEventListener('click', (e) => {
+  const l = e.target.closest && e.target.closest('[data-trackurl]'); if (l) { e.preventDefault(); e.stopPropagation(); api.sys('open', l.dataset.trackurl); return; }
+  const b = e.target.closest && e.target.closest('[data-track]'); if (!b) return;
+  const root = b.closest('.modal') || document; const no = ($('[name=tracking_no]', root) || {}).value; const car = ($('[name=carrier]', root) || {}).value;
+  const u = C.trackingUrl(no, car); if (u) api.sys('open', u); else toast('Nejdřív vyplň sledovací číslo.', true);
+}, true);
 const condOptions = (sel, empty) => opts([['nove', 'Nové s krabicí (bez vad)'], ...Object.entries(C.COND_FLAGS)], sel, empty);
 
 // ---------- periods ----------
@@ -141,7 +151,7 @@ const rangeOf = (st) => { const [from, to] = periodRange(st.period, st); return 
 function onType(el, fn, ms = 250) { let t; el.oninput = () => { clearTimeout(t); t = setTimeout(() => fn(el.value), ms); }; }
 
 window.U = { C, api, $, $$, esc, num, pct, kc, kc0, signKc, signKc0, ic, toast, call, sys, quiet, modal, confirmBox, formData, onSave, refs, loadRefs, mainWh, whName,
-  opts, whOptions, chOptions, mapOpts, listOpts, datalists, condPicker, condOptions, statusPill, retPill, whPill, thumb, prodCell, moneyIn, PERIODS, periodRange, periodControl, wirePeriod, rangeOf, onType };
+  opts, whOptions, chOptions, mapOpts, listOpts, datalists, condPicker, condOptions, trackingFields, trackLink, statusPill, retPill, whPill, thumb, prodCell, moneyIn, PERIODS, periodRange, periodControl, wirePeriod, rangeOf, onType };
 window.Pages = {};
 window.Dialogs = {};
 })();

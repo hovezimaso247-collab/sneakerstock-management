@@ -126,6 +126,7 @@ table.t tfoot td { font-weight: 700; background: var(--surface); position: stick
 .thumb.none { background: var(--surface2); color: var(--muted); }
 .thumb.none svg { width: 18px; height: 18px; }
 .prodcell { display: flex; gap: 10px; align-items: center; min-width: 220px; }
+table.t .prodcell b { white-space: normal; }
 .selbar { position: sticky; top: -24px; z-index: 5; display: flex; gap: 8px; align-items: center; padding: 10px 14px; border-radius: 14px; background: var(--accent); color: var(--accent-ink); margin-bottom: 12px; font-weight: 600; flex-wrap: wrap; }
 .selbar .btn { background: rgba(0, 0, 0, .12); border-color: transparent; color: var(--accent-ink); }
 .selbar .btn:hover { background: rgba(0, 0, 0, .2); }
@@ -164,6 +165,9 @@ table.t tfoot td { font-weight: 700; background: var(--surface); position: stick
 .lines { display: grid; gap: 6px; }
 .lines .ln { display: grid; gap: 6px; align-items: center; }
 .lines .ln.head { color: var(--muted); font-size: 12px; font-weight: 600; }
+a.trk { display: inline-flex; align-items: center; gap: 4px; color: var(--blue); font-size: 12px; text-decoration: none; white-space: nowrap; }
+a.trk:hover { text-decoration: underline; }
+a.trk svg { width: 13px; height: 13px; }
 .condpick { display: flex; gap: 6px 14px; flex-wrap: wrap; align-items: center; margin-top: 7px; min-height: 26px; }
 .condpick.compact { gap: 2px 8px; margin-top: 0; font-size: 12px; }
 .condpick.compact .check { font-size: 12px; gap: 4px; }

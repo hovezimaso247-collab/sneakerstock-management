@@ -182,7 +182,7 @@ async function productDialog(pid, done) {
       <label class="f">Značka<input type="text" name="brand" list="dl-brands" value="${esc(p.brand || '')}"></label><label class="f">Kategorie<input type="text" name="category" list="dl-cats" value="${esc(p.category || '')}"></label>
       <label class="check wide"><input type="checkbox" name="hide_catalog" ${p.hide_catalog ? 'checked' : ''}> Skrýt z katalogu pro zákazníky</label></div>
     <h3 class="sec">Fotky <span class="muted" style="text-transform:none;letter-spacing:0;font-weight:500">první je hlavní, zmenší se automaticky</span></h3><div class="photos" data-photos data-skip>${photosHtml()}</div>
-    <div class="row" style="margin-top:10px" data-skip><button class="btn sm" data-stockx>${ic('sync')}Najít na StockX podle SKU</button><button class="btn sm ghost" data-manual>Hledat ručně v prohlížeči</button>
+    <div class="row" style="margin-top:10px" data-skip><button class="btn sm" data-stockx>${ic('sync')}Najít obrázek podle SKU</button><button class="btn sm ghost" data-manual>Ručně na StockX</button><button class="btn sm ghost" data-goat>Ručně na GOAT</button>
       <input type="text" data-imgurl placeholder="nebo vlož odkaz na obrázek (https://…)" style="flex:1;min-width:220px"><button class="btn sm" data-imgurl-go>Přidat</button></div>
     <p class="small muted">Skladem ${num(p.counts.in_stock || 0)} ks z ${num(p.counts.total || 0)} evidovaných.</p>
     <div class="foot"><button class="btn ghost" data-items>Zobrazit kusy</button><span class="sp"></span><button class="btn" data-close>Zavřít</button><button class="btn primary" data-save>Uložit</button></div>`,
@@ -197,13 +197,14 @@ async function productDialog(pid, done) {
     $('[data-close]', root).onclick = () => { close(); done && done(); };
     $('[data-items]', root).onclick = () => { close(); window.App.go('stock', { product_id: pid, sku: p.sku }); };
     $('[data-manual]', root).onclick = () => window.U.sys('open', 'https://stockx.com/search?s=' + encodeURIComponent(p.sku || p.name));
+    $('[data-goat]', root).onclick = () => window.U.sys('open', 'https://www.goat.com/search?query=' + encodeURIComponent(p.sku || p.name));
     $('[data-imgurl-go]', root).onclick = async () => { const u = $('[data-imgurl]', root).value.trim(); const r = await window.U.sys('addProductImageUrl', pid, u).catch(() => null); if (r) { p = r; wire(); $('[data-imgurl]', root).value = ''; toast('Obrázek přidán'); } };
     $('[data-stockx]', root).onclick = async (ev) => {
       const b = ev.currentTarget; if (imgJob && imgJob.state === 'running') return toast('Už běží hledání obrázků, počkej na jeho konec.', true);
-      b.disabled = true; b.textContent = 'Hledám na StockX…';
-      watchOne = async (job) => { if (job.state === 'running') return; watchOne = null; b.disabled = false; b.textContent = 'Najít na StockX podle SKU';
+      b.disabled = true; b.textContent = 'Hledám na StockX a GOAT…';
+      watchOne = async (job) => { if (job.state === 'running') return; watchOne = null; b.disabled = false; b.textContent = 'Najít obrázek podle SKU';
         const fresh = await api.call('getProduct', pid).catch(() => null); if (fresh) { p = fresh; wire(); }
-        if (job.found) toast('Obrázek nalezen'); else if (job.state === 'blocked') toast('StockX teď hledání nepustil. Zkus to za chvíli nebo ručně.', true); else toast((job.missed[0] && job.missed[0].reason) || 'Na StockX se nenašel', true); };
+        if (job.found) toast('Obrázek nalezen'); else if (job.state === 'blocked') toast('StockX ani GOAT teď hledání nepustily. Zkus to za chvíli nebo ručně.', true); else toast((job.missed[0] && job.missed[0].reason) || 'Na StockX ani GOAT se nenašel', true); };
       await window.U.sys('findImages', { productIds: [pid], force: true });
     };
     onSave($('[data-save]', root), async () => { await call('saveProduct', { id: pid, ...formData(root) }); toast('Uloženo'); close(); await loadRefs(); done && done(); });
@@ -221,17 +222,17 @@ function imagesDialog(stats, done) {
       if (!j) {
         const mins = Math.max(1, Math.round(stats.missing * 7 / 60));
         wrap.innerHTML = `<h2>Dohledat obrázky</h2>
-          <p>Ke <b>${num(stats.missing)}</b> produktům skladem chybí obrázek. Aplikace je dohledá na <b>StockX</b> podle SKU: najde produkt, ověří, že SKU sedí, a uloží jeho hlavní obrázek (bílé pozadí).</p>
+          <p>Ke <b>${num(stats.missing)}</b> produktům skladem chybí obrázek. Aplikace je dohledá na <b>StockX</b> podle SKU: najde produkt, ověří, že SKU sedí, a uloží jeho hlavní obrázek. Když má StockX jen otočný 360° obrázek, udělá z něj snímek. Když to nejde ani tak, najde produkt s fotkou na <b>GOAT</b>.</p>
           <p class="small muted">Trvá to zhruba ${mins} min (pár vteřin na produkt, aby to StockX nebral jako útok). Mezitím můžeš normálně pracovat, okno klidně zavři. Produkty bez SKU se hledají podle názvu a uloží se jen při téměř shodném názvu.</p>
           ${stats.notFound ? `<label class="check"><input type="checkbox" id="retry"> Zkusit znovu i ${num(stats.notFound)} produktů, které se minule nenašly</label>` : ''}
           <div class="foot"><button class="btn" data-close>Zavřít</button><button class="btn primary" data-start>${ic('img')}Spustit hledání</button></div>`;
       } else {
         const pctDone = j.total ? Math.round(j.done / j.total * 100) : 100;
-        wrap.innerHTML = `<h2>Obrázky ze StockX ${running ? '<span class="pill">běží</span>' : j.state === 'blocked' ? '<span class="pill bad">zastaveno StockX</span>' : '<span class="pill ok">hotovo</span>'}</h2>
+        wrap.innerHTML = `<h2>Obrázky ze StockX a GOAT ${running ? '<span class="pill">běží</span>' : j.state === 'blocked' ? '<span class="pill bad">zablokováno</span>' : '<span class="pill ok">hotovo</span>'}</h2>
           <div class="bar-h" style="height:10px"><i style="width:${pctDone}%"></i></div>
           <div class="kpis" style="margin-top:14px"><div class="kpi"><span>Prohledáno</span><b>${num(j.done)} / ${num(j.total)}</b></div><div class="kpi lead"><span>Nalezeno</span><b>${num(j.found)}</b></div><div class="kpi"><span>Nenalezeno</span><b>${num(j.missed.length)}</b></div></div>
           ${running ? `<p class="small muted">Teď hledám: ${esc(j.current || '…')}</p>` : ''}
-          ${j.state === 'blocked' ? '<div class="banner warn"><div>StockX začal chtít ověření, že nejsi robot, a hledání zastavil. Zkus to znovu za pár desítek minut. Co se našlo, zůstává uložené.</div></div>' : ''}
+          ${j.state === 'blocked' ? '<div class="banner warn"><div>StockX i GOAT začaly chtít ověření, že nejsi robot, a hledání se zastavilo. Zkus to znovu za pár desítek minut. Co se našlo, zůstává uložené.</div></div>' : ''}
           ${!running && j.missed.length ? `<h3 class="sec">Nenalezené <span class="muted" style="text-transform:none;letter-spacing:0;font-weight:500">obrázek můžeš přidat ručně v detailu produktu (soubor nebo odkaz)</span></h3>
             <div class="list" style="max-height:260px;overflow:auto">${j.missed.map(x => `<div class="li"><span class="sp">${esc(x.name)} <span class="muted small">${esc(x.sku || '')}</span></span><span class="small muted">${esc(x.reason)}</span><button class="btn sm ghost" data-search="${esc(x.sku || x.name)}">StockX</button><button class="btn sm" data-prod="${x.id}">Otevřít</button></div>`).join('')}</div>` : ''}
           <div class="foot">${running ? '<button class="btn danger" data-stop>Zastavit</button>' : ''}<span class="sp"></span><button class="btn" data-close>Zavřít</button>${running ? '' : '<button class="btn primary" data-again>Nové hledání</button>'}</div>`;
