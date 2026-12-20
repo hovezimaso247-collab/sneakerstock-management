@@ -16,7 +16,7 @@ async function render(m, st, extra, alive) {
   const selRows = L.rows.filter(r => st.sel.has(r.id));
   m.innerHTML = `
     <div class="top"><div><h1>Sklad</h1><p>${num(L.count)} ks · nákupní hodnota ${kc(L.value)}</p></div><span class="sp"></span>
-      ${imgs.missing || imgJob ? `<button class="btn" id="imgs">${ic('img')}${imgJob && imgJob.state === 'running' ? `Hledám obrázky ${imgJob.done}/${imgJob.total}` : `Dohledat obrázky (${num(imgs.missing)})`}</button>` : ''}
+      <button class="btn" id="imgs">${ic('img')}${imgJob && imgJob.state === 'running' ? `Hledám obrázky ${imgJob.done}/${imgJob.total}` : imgs.missing ? `Dohledat obrázky (${num(imgs.missing)})` : 'Obrázky'}</button>
       <button class="btn primary" id="add">${ic('plus')}Přidat zboží</button></div>
     <div class="toolbar">
       <select id="f-wh">${whOptions(st.wh, 'Všechny sklady')}</select>
@@ -292,10 +292,11 @@ function imagesDialog(stats, done) {
       if (!j) {
         const mins = Math.max(1, Math.round(stats.missing * 7 / 60));
         wrap.innerHTML = `<h2>Dohledat obrázky</h2>
-          <p>Ke <b>${num(stats.missing)}</b> produktům skladem chybí obrázek. Aplikace je dohledá na <b>StockX</b> podle SKU: najde produkt, ověří, že SKU sedí, a uloží jeho hlavní obrázek. Když má StockX jen otočný 360° obrázek, udělá z něj snímek. Když to nejde ani tak, najde produkt s fotkou na <b>GOAT</b>.</p>
-          <p class="small muted">Trvá to zhruba ${mins} min (pár vteřin na produkt, aby to StockX nebral jako útok). Mezitím můžeš normálně pracovat, okno klidně zavři. Produkty bez SKU se hledají podle názvu a uloží se jen při téměř shodném názvu.</p>
+          <p>${stats.missing ? `Ke <b>${num(stats.missing)}</b> produktům skladem chybí obrázek.` : 'Všechny produkty skladem mají obrázek.'} Aplikace je dohledá na <b>StockX</b> podle SKU: najde produkt, ověří, že SKU sedí, a uloží jeho hlavní obrázek. Když má StockX jen otočný 360° obrázek, udělá z něj snímek. Když to nejde ani tak, najde produkt s fotkou na <b>GOAT</b>. Uloží jen obrázek s <b>bílým pozadím</b>. Když takový nenajde, nechá produkt bez obrázku a doplníš ho ručně.</p>
+          ${stats.missing ? '' : '<!--'}<p class="small muted">Trvá to zhruba ${mins} min (pár vteřin na produkt, aby to StockX nebral jako útok). Mezitím můžeš normálně pracovat, okno klidně zavři. Produkty bez SKU se hledají podle názvu a uloží se jen při téměř shodném názvu.</p>${stats.missing ? '' : '-->'}
           ${stats.notFound ? `<label class="check"><input type="checkbox" id="retry"> Zkusit znovu i ${num(stats.notFound)} produktů, které se minule nenašly</label>` : ''}
-          <div class="foot"><button class="btn" data-close>Zavřít</button><button class="btn primary" data-start>${ic('img')}Spustit hledání</button></div>`;
+          <div class="panel" style="margin-top:14px" data-dark><div class="row"><span class="sp" style="flex:1"><b>Obrázky s tmavým pozadím</b><br><span class="small muted">Najde produkty, jejichž hlavní obrázek nemá bílé pozadí, a umožní ho odebrat.</span></span><button class="btn sm" data-darkscan>Zkontrolovat</button></div><div data-darklist></div></div>
+          <div class="foot"><button class="btn" data-close>Zavřít</button>${stats.missing ? `<button class="btn primary" data-start>${ic('img')}Spustit hledání</button>` : ''}</div>`;
       } else {
         const pctDone = j.total ? Math.round(j.done / j.total * 100) : 100;
         wrap.innerHTML = `<h2>Obrázky ze StockX a GOAT ${running ? '<span class="pill">běží</span>' : j.state === 'blocked' ? '<span class="pill bad">zablokováno</span>' : '<span class="pill ok">hotovo</span>'}</h2>
@@ -311,6 +312,15 @@ function imagesDialog(stats, done) {
       on('[data-close]', () => { watchAll = null; close(); done(); });
       on('[data-start]', async () => { const retry = $('#retry', wrap); const r = await window.U.sys('findImages', { retryMisses: !!(retry && retry.checked) }); if (r && r.running) toast('Hledání už běží.'); });
       on('[data-stop]', () => window.U.sys('findImagesStop'));
+      on('[data-darkscan]', async () => {
+        const box = $('[data-darklist]', wrap); box.innerHTML = '<p class="small muted">Kontroluju obrázky…</p>';
+        const list = await window.U.sys('findDarkImages').catch(() => []);
+        if (!list.length) { box.innerHTML = '<p class="small" style="margin-top:10px">✓ Všechny obrázky mají bílé pozadí.</p>'; return; }
+        box.innerHTML = `<div class="list" style="max-height:240px;overflow:auto;margin-top:10px">${list.map(x => `<div class="li"><span class="thumb" style="background-image:url('${api.imgUrl(x.file)}')"></span><span class="sp">${esc(x.name)} <span class="muted small">${esc(x.sku || '')}</span></span><label class="check"><input type="checkbox" data-dk="${x.id}" checked> odebrat</label></div>`).join('')}</div>
+          <div class="row" style="margin-top:10px"><span class="sp" style="flex:1"></span><button class="btn sm danger" data-darkrm>Odebrat označené (${list.length})</button></div>`;
+        $('[data-darkrm]', box).onclick = async () => { const ids = $$('[data-dk]', box).filter(c => c.checked).map(c => +c.dataset.dk); if (!ids.length) return;
+          const n = await window.U.sys('removeDarkImages', ids); toast(`Odebráno ${n} obrázků. Doplň je ručně v detailu produktu.`); box.innerHTML = ''; stats = await api.call('imageStats').catch(() => stats); };
+      });
       on('[data-again]', async () => { stats = await api.call('imageStats').catch(() => stats); imgJob = null; draw(); });
       $$('[data-search]', wrap).forEach(b => b.onclick = () => window.U.sys('open', 'https://stockx.com/search?s=' + encodeURIComponent(b.dataset.search)));
       $$('[data-prod]', wrap).forEach(b => b.onclick = () => { watchAll = null; close(); productDialog(+b.dataset.prod, done); });

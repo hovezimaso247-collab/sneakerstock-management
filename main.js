@@ -114,6 +114,17 @@ function restoreFrom(file) {
   openDb(); svc.addLog(db, 'zaloha', `Obnoveno ze zálohy ${path.basename(file)}`);
 }
 
+// ---- calendar reminders: checked every minute ----
+function remindTick() {
+  try {
+    const due = svc.dueReminders(db); if (!due.length) return;
+    svc.markRemindersNotified(db, due.map(r => r.id));
+    if (due.length === 1) notify(`Připomínka${due[0].time ? ' ' + due[0].time : ''}`, due[0].title + (due[0].note ? '\n' + due[0].note : ''), { page: 'calendar', date: due[0].date });
+    else notify(`${due.length} připomínky`, due.slice(0, 4).map(r => (r.time ? r.time + ' ' : '') + r.title).join('\n'), { page: 'calendar' });
+    send('data:changed', { what: 'reminders' });
+  } catch (e) { logError('reminders', e); }
+}
+
 // ---- reminders: returns stuck in one state for too long ----
 function tick() {
   dailyBackup();
@@ -137,26 +148,43 @@ function serveFiles() {
   });
 }
 // copies a picture into the app's folder, made smaller (max 1400 px) so the app and the catalog stay fast
+// pictures are kept as JPG on white: transparent parts become white instead of black
+const IC = require('./lib/imagecheck');
+function prepImage(img) {
+  const { width, height } = img.getSize(); if (Math.max(width, height) > 1400) img = img.resize(width >= height ? { width: 1400, quality: 'best' } : { height: 1400, quality: 'best' });
+  const size = img.getSize(); const bmp = img.toBitmap();
+  if (IC.flattenWhite(bmp)) img = nativeImage.createFromBitmap(bmp, size);
+  return { img, bmp, size };
+}
+const whiteOk = ({ bmp, size }) => IC.hasWhiteBackground(bmp, size.width, size.height);
+function saveJpg(img) { const name = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}.jpg`; fs.writeFileSync(path.join(imgDir(), name), img.toJPEG(88)); return name; }
 function storeImage(src) {
-  const ext = path.extname(src).toLowerCase(); const base = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-  let img = nativeImage.createFromPath(src);
-  if (!img.isEmpty()) {
-    const { width, height } = img.getSize(); if (Math.max(width, height) > 1400) img = img.resize(width >= height ? { width: 1400, quality: 'best' } : { height: 1400, quality: 'best' });
-    const png = ext === '.png'; const name = base + (png ? '.png' : '.jpg');
-    fs.writeFileSync(path.join(imgDir(), name), png ? img.toPNG() : img.toJPEG(86)); return name;
-  }
-  const name = base + ext; fs.copyFileSync(src, path.join(imgDir(), name)); return name;
+  const img = nativeImage.createFromPath(src);
+  if (!img.isEmpty()) return saveJpg(prepImage(img).img);
+  const name = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}${path.extname(src).toLowerCase()}`; fs.copyFileSync(src, path.join(imgDir(), name)); return name;
 }
-function storeImageBuffer(buf, ext = '.jpg') {
-  const base = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`; let img = nativeImage.createFromBuffer(buf);
-  if (!img.isEmpty()) { const { width, height } = img.getSize(); if (Math.max(width, height) > 1400) img = img.resize(width >= height ? { width: 1400, quality: 'best' } : { height: 1400, quality: 'best' }); const name = base + '.jpg'; fs.writeFileSync(path.join(imgDir(), name), img.toJPEG(88)); return name; }
-  const name = base + ext; fs.writeFileSync(path.join(imgDir(), name), buf); return name;
+// requireWhite: pictures found automatically are kept only on a white background
+function storeImageBuffer(buf, ext = '.jpg', { requireWhite = false } = {}) {
+  const img = nativeImage.createFromBuffer(buf);
+  if (!img.isEmpty()) { const p = prepImage(img); if (requireWhite && !whiteOk(p)) throw new Error('obrázek nemá bílé pozadí'); return saveJpg(p.img); }
+  if (requireWhite) throw new Error('obrázek se nedá přečíst');
+  const name = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}${ext}`; fs.writeFileSync(path.join(imgDir(), name), buf); return name;
 }
-async function downloadImage(url) {
+async function downloadImage(url, opts = {}) {
   const r = await net.fetch(url); if (!r.ok) throw new Error(`obrázek se nestáhl (${r.status})`);
   const type = r.headers.get('content-type') || ''; if (!/^image\//.test(type)) throw new Error('odkaz nevede na obrázek');
   const buf = Buffer.from(await r.arrayBuffer()); if (buf.length < 2000) throw new Error('obrázek je prázdný');
-  return storeImageBuffer(buf, /png/.test(type) ? '.png' : /webp/.test(type) ? '.webp' : '.jpg');
+  return storeImageBuffer(buf, /png/.test(type) ? '.png' : /webp/.test(type) ? '.webp' : '.jpg', opts);
+}
+// products whose main picture has a dark (not white) background
+function darkImages() {
+  const out = [];
+  for (const r of db.all('SELECT im.id, im.file, im.product_id, p.name, p.sku FROM product_images im JOIN products p ON p.id = im.product_id WHERE im.id = (SELECT id FROM product_images WHERE product_id = im.product_id ORDER BY pos, id LIMIT 1)')) {
+    const img = nativeImage.createFromPath(path.join(imgDir(), path.basename(r.file))); if (img.isEmpty()) continue;
+    const small = img.resize({ width: 400, quality: 'good' }); const size = small.getSize(); const bmp = small.toBitmap(); IC.flattenWhite(bmp);
+    if (!IC.hasWhiteBackground(bmp, size.width, size.height)) out.push(r);
+  }
+  return out;
 }
 
 // ---- pictures from StockX: a hidden window searches by SKU, opens the product, checks the SKU and takes its main picture ----
@@ -195,7 +223,7 @@ async function screenshotImage(href) {
     const img = await w.webContents.capturePage({ x: r2.x, y: r2.y, width: r2.width, height: r2.height });
     if (!img || img.isEmpty()) return null;
     const jpg = img.toJPEG(90); if (jpg.length < 8000) return null; // blank picture
-    return storeImageBuffer(jpg);
+    try { return storeImageBuffer(jpg, '.jpg', { requireWhite: true }); } catch (_) { return null; }
   } catch (e) { logError('images-shot', e); return null; }
   finally { try { w && w.destroy(); } catch (_) {} }
 }
@@ -210,9 +238,10 @@ async function fromStockx(w, p) {
     if (!page) return { stop: true }; if (page.blocked) return { blocked: true };
     if (!stockx.verify(page, p)) continue;
     // product confirmed: its main picture, a 360° frame, the picture named after the address, then a screenshot
-    for (const url of stockx.imageUrls(page, c.href)) { try { return { file: await downloadImage(url), url: c.href, from: 'StockX' }; } catch (_) {} }
+    let why = null;
+    for (const url of stockx.imageUrls(page, c.href)) { try { return { file: await downloadImage(url, { requireWhite: true }), url: c.href, from: 'StockX' }; } catch (e) { why = e.message; } }
     const shot = await screenshotImage(c.href); if (shot) return { file: shot, url: c.href, from: 'StockX (snímek)' };
-    return { error: 'na StockX se obrázek nedal uložit' };
+    return { error: why === 'obrázek nemá bílé pozadí' ? 'na StockX bez bílého pozadí' : 'na StockX se obrázek nedal uložit' };
   }
   return { none: true };
 }
@@ -227,7 +256,7 @@ async function fromGoat(w, p) {
     if (!page) return { stop: true }; if (page.blocked) return { error: 'GOAT hledání zablokoval' };
     if (!stockx.goatVerify(page, p, c.href)) continue;
     const url = stockx.goatImage(page, c); if (!url) return { error: 'na GOAT produkt bez fotky' };
-    try { return { file: await downloadImage(url), url: c.href, from: 'GOAT' }; } catch (e) { return { error: e.message }; }
+    try { return { file: await downloadImage(url, { requireWhite: true }), url: c.href, from: 'GOAT' }; } catch (e) { return { error: e.message === 'obrázek nemá bílé pozadí' ? 'na GOAT bez bílého pozadí' : e.message }; }
   }
   return { none: true };
 }
@@ -317,6 +346,8 @@ function registerIpc() {
   ipcMain.handle('sys:findImagesStop', () => { if (imgJob) imgJob.stop = true; return true; });
   ipcMain.handle('sys:findImagesState', () => imgJob ? { ...imgJob } : null);
   ipcMain.handle('sys:addProductImageUrl', async (_, productId, url) => { if (!/^https?:\/\//i.test(String(url || '').trim())) throw new Error('Vlož odkaz na obrázek (začíná https://).'); try { return svc.addProductImage(db, productId, await downloadImage(String(url).trim())); } catch (e) { throw new Error('Obrázek se nepodařilo stáhnout: ' + e.message); } });
+  ipcMain.handle('sys:findDarkImages', () => darkImages().map(r => ({ id: r.id, product_id: r.product_id, name: r.name, sku: r.sku, file: r.file })));
+  ipcMain.handle('sys:removeDarkImages', (_, list) => { let n = 0; for (const id of (list || []).map(Number)) { const r = svc.removeProductImage(db, id); if (r) { removeFile(imgDir(), r.file); svc.markImageMiss(db, r.product.id, 'tmavé pozadí, doplnit ručně'); n++; } } svc.addLog(db, 'produkt', `Odebráno ${n} obrázků s tmavým pozadím`); return n; });
   ipcMain.handle('sys:removeProductImage', (_, imageId) => { const r = svc.removeProductImage(db, imageId); if (r) removeFile(imgDir(), r.file); return r && r.product; });
   ipcMain.handle('sys:addReturnPhotos', async (_, returnId) => { let r = null; for (const f of await pickImages()) r = svc.addReturnPhoto(db, returnId, storeImage(f)); return r; });
   ipcMain.handle('sys:removeReturnPhoto', (_, photoId) => { const r = svc.removeReturnPhoto(db, photoId); if (r) removeFile(imgDir(), r.file); return r && r.ret; });
@@ -404,6 +435,7 @@ app.whenReady().then(() => {
   backupAfterUpdate(); serveFiles(); registerIpc(); createWindow(); applyLogin(); setupUpdates();
   if (process.argv.includes('--hidden')) ensureTray();
   setTimeout(tick, 20000); setInterval(tick, 3600000);
+  setTimeout(remindTick, 8000); setInterval(remindTick, 60000);
 });
 app.on('activate', () => showWindow());
 app.on('before-quit', () => { quitting = true; });

@@ -288,6 +288,32 @@ const throwsMsg = (fn, re) => assert.throws(fn, (e) => re.test(e.message));
     S.setSalesPaidTo(d5, [sl5.id], 'Banka', { received: true }); assert.equal(S.getSale(d5, sl5.id).received, 1);
     ok('kam šly peníze, zalistování a chybějící platformy, příjem do hlavního skladu, hromadná úprava');
   }
+  // ---- 1.6: calendar reminders, white backgrounds ----
+  {
+    const d6 = new Db(':memory:'); S._seed(d6);
+    const today = C.isoDay(); const y = C.isoDay(new Date(Date.now() - 86400000));
+    const a1 = S.saveReminder(d6, { date: today, time: '09:30', title: 'Odeslat balík', color: 'blue' });
+    S.saveReminder(d6, { date: y, title: 'Zaplatit krabice' });
+    S.saveReminder(d6, { date: '2099-01-01', title: 'Daleko' });
+    assert.throws(() => S.saveReminder(d6, { date: today, title: '' }), /Napiš/); assert.throws(() => S.saveReminder(d6, { date: today, title: 'x', time: '25:00' }), /Čas/);
+    assert.equal(S.listReminders(d6, { from: today, to: today }).length, 1);
+    assert.equal(S.reminderBadge(d6), 2);
+    const at = new Date(); at.setHours(9, 0, 0, 0); let due = S.dueReminders(d6, at); assert.deepEqual(due.map(r => r.title), ['Zaplatit krabice']);
+    at.setHours(9, 31); due = S.dueReminders(d6, at); assert.equal(due.length, 2);
+    S.markRemindersNotified(d6, due.map(r => r.id)); assert.equal(S.dueReminders(d6, at).length, 0);
+    S.saveReminder(d6, { ...a1, time: '10:00' }); at.setHours(10, 1); assert.equal(S.dueReminders(d6, at).length, 1); // moved reminder rings again
+    S.setReminderDone(d6, a1.id, true); assert.equal(S.reminderBadge(d6), 1);
+    S.deleteReminder(d6, a1.id); assert.equal(S.listReminders(d6, {}).length, 2);
+    // white background check on raw pixels
+    const IC = require('../lib/imagecheck');
+    const img = (w, h, bg, alpha = 255) => { const b = Buffer.alloc(w * h * 4); for (let i = 0; i < b.length; i += 4) { b[i] = b[i + 1] = b[i + 2] = bg; b[i + 3] = alpha; } return b; };
+    const shoe = (b, w, h) => { for (let y = Math.floor(h * .3); y < h * .7; y++) for (let x = Math.floor(w * .15); x < w * .85; x++) { const i = (y * w + x) * 4; b[i] = 40; b[i + 1] = 60; b[i + 2] = 200; b[i + 3] = 255; } return b; };
+    assert.equal(IC.hasWhiteBackground(shoe(img(200, 140, 255), 200, 140), 200, 140), true);
+    assert.equal(IC.hasWhiteBackground(shoe(img(200, 140, 0), 200, 140), 200, 140), false);
+    assert.equal(IC.hasWhiteBackground(shoe(img(200, 140, 70), 200, 140), 200, 140), false);
+    const tr = shoe(img(200, 140, 0, 0), 200, 140); assert.equal(IC.flattenWhite(tr), true); assert.equal(IC.hasWhiteBackground(tr, 200, 140), true);
+    ok('kalendář s připomínkami a upozorněním, obrázky jen s bílým pozadím (průhledné → bílé)');
+  }
   // ---- picture search helpers (StockX, 360°, GOAT) ----
   {
     const X = require('../lib/stockx');

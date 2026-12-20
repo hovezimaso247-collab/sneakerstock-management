@@ -4,7 +4,7 @@
 const { $, $$, esc, ic, api, refs, loadRefs, toast } = window.U;
 
 const PAGES = [
-  ['dashboard', 'Přehled', 'home'], ['stock', 'Sklad', 'box'], ['warehouses', 'Sklady', 'wh'], ['purchases', 'Nákupy', 'cart'], ['expenses', 'Náklady', 'receipt'], ['sales', 'Prodeje', 'coin'], ['returns', 'Vratky', 'ret'],
+  ['dashboard', 'Přehled', 'home'], ['stock', 'Sklad', 'box'], ['warehouses', 'Sklady', 'wh'], ['purchases', 'Nákupy', 'cart'], ['expenses', 'Náklady', 'receipt'], ['sales', 'Prodeje', 'coin'], ['returns', 'Vratky', 'ret'], ['calendar', 'Kalendář', 'cal'],
   '-', ['listings', 'Inzeráty', 'tag', true], ['stats', 'Statistiky', 'stats', true], ['import', 'Import/export', 'sheet'], ['catalog', 'Katalog', 'globe', true],
   '-', ['log', 'Log aktivit', 'list'], ['settings', 'Nastavení', 'gear'],
 ];
@@ -14,12 +14,12 @@ const SOON = {
   import: 'Import zboží, historických prodejů a vratek z Excelu, CSV a Google Sheets s náhledem chyb a duplicit, export všeho do .xlsx a Google Sheets, automatická synchronizace.',
   catalog: 'Online katalog skladu pro zákazníky na soukromém odkazu, s filtrem velikostí, značek a hledáním. Aktualizuje se sám.',
 };
-const state = { page: 'dashboard', pages: {}, openBadge: 0 };
-window.App = { state, go, render, refresh: () => render() };
+const state = { page: 'dashboard', pages: {}, openBadge: 0, calBadge: 0 };
+window.App = { state, go, render, refresh: () => render(), updateBadge: () => updateBadge() };
 
 function go(page, extra) { state.page = page; state.extra = extra || null; render(); $('#main').scrollTop = 0; }
 function renderNav() {
-  $('#nav').innerHTML = PAGES.map(p => p === '-' ? '<div class="nav-sep"></div>' : `<button class="nav ${state.page === p[0] ? 'on' : ''} ${p[3] ? 'soon' : ''}" data-go="${p[0]}">${ic(p[2])}${esc(p[1])}${p[3] ? '<em>brzy</em>' : ''}${p[0] === 'returns' && state.openBadge ? `<span class="badge">${state.openBadge}</span>` : ''}</button>`).join('');
+  $('#nav').innerHTML = PAGES.map(p => p === '-' ? '<div class="nav-sep"></div>' : `<button class="nav ${state.page === p[0] ? 'on' : ''} ${p[3] ? 'soon' : ''}" data-go="${p[0]}">${ic(p[2])}${esc(p[1])}${p[3] ? '<em>brzy</em>' : ''}${p[0] === 'returns' && state.openBadge ? `<span class="badge">${state.openBadge}</span>` : ''}${p[0] === 'calendar' && state.calBadge ? `<span class="badge">${state.calBadge}</span>` : ''}</button>`).join('');
   $$('#nav [data-go]').forEach(b => b.onclick = () => go(b.dataset.go));
 }
 let renderSeq = 0;
@@ -36,7 +36,7 @@ async function render() {
   updateBadge();
 }
 async function updateBadge() {
-  try { const r = await api.call('listReturns', { status: 'otevrene' }); const n = r.rows.length; if (n !== state.openBadge) { state.openBadge = n; renderNav(); } } catch (_) {}
+  try { const [r, c] = await Promise.all([api.call('listReturns', { status: 'otevrene' }), api.call('reminderBadge')]); const n = r.rows.length; if (n !== state.openBadge || c !== state.calBadge) { state.openBadge = n; state.calBadge = c; renderNav(); } } catch (_) {}
 }
 
 // ---------- updates ----------

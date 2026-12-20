@@ -5,12 +5,13 @@ const { kc0, signKc0, C, api, $, $$, esc, kc, num, pct, ic, refs, periodControl,
 
 async function render(m, st, extra, alive) {
   st.period = st.period || 'year';
-  const D = await api.call('dashboard', rangeOf(st)); if (!alive()) return;
+  const [D, R] = await Promise.all([api.call('dashboard', rangeOf(st)), api.call('listReminders', { to: C.isoDay(), open: true })]); if (!alive()) return;
   const t = D.totals; const empty = !D.stock.count && !t.count;
   const salesByWh = new Map(D.byWarehouse.map(w => [w.label, w]));
   m.innerHTML = `
     <div class="top"><div><h1>Přehled</h1><p>${C.fmtDate(D.from)} – ${C.fmtDate(D.to)}</p></div><span class="sp"></span>${periodControl(st, 'dash')}</div>
     ${empty ? `<div class="banner"><div><b>Vítej v Milda Stock Manageru.</b><div class="small">Začni přidáním zboží do skladu nebo zaevidováním nákupu. Sklady (vlastní i externí) založíš v Skladech.</div></div><span class="sp"></span><button class="btn primary sm" data-go="stock">Přidat zboží</button></div>` : ''}
+    ${R.length ? `<div class="panel" style="margin-bottom:14px"><h2>Připomínky na dnes${R.some(r => r.date < C.isoDay()) ? ' a nevyřízené' : ''} <span class="sp"></span><button class="btn sm ghost" data-go="calendar">Kalendář</button></h2>${R.slice(0, 6).map(r => `<div class="rem c-${r.color}"><input type="checkbox" data-rdone="${r.id}"><div class="sp"><b>${r.time ? `<span class="tm">${esc(r.time)}</span>` : ''}${esc(r.title)}</b>${r.date < C.isoDay() ? `<span class="small muted">${C.fmtDate(r.date)}</span>` : ''}</div></div>`).join('')}${R.length > 6 ? `<p class="small muted">a dalších ${R.length - 6}</p>` : ''}</div>` : ''}
     <div class="kpis">
       <div class="kpi lead"><span>Hodnota skladu</span><b>${kc0(D.stock.value)}</b><em>${num(D.stock.count)} ks skladem · ${num(D.stock.listed)} vystaveno</em></div>
       <div class="kpi"><span>Tržby za období</span><b>${kc0(t.revenue)}</b><em>${num(t.count)} prodejů</em></div>
@@ -37,6 +38,7 @@ async function render(m, st, extra, alive) {
   } else host.innerHTML = '<p class="muted small">Graf se ukáže po prvních prodejích.</p>';
   wirePeriod(m, st, 'dash', () => window.App.refresh());
   $$('[data-go]', m).forEach(b => b.onclick = () => window.App.go(b.dataset.go));
+  $$('[data-rdone]', m).forEach(cb => cb.onchange = async () => { await api.call('setReminderDone', +cb.dataset.rdone, true); window.App.updateBadge(); window.App.refresh(); });
   const u = $('[data-unpaid]', m); if (u) u.onclick = (e) => { e.preventDefault(); window.App.go('sales', { unpaid: true }); };
 }
 
