@@ -1,7 +1,7 @@
 // Přehled: value of the stock, revenue and profit, returns, best sellers, by warehouse and platform.
 (function () {
 'use strict';
-const { C, api, $, $$, esc, kc, num, pct, ic, refs, periodControl, wirePeriod, rangeOf, signKc, thumb } = window.U;
+const { kc0, signKc0, C, api, $, $$, esc, kc, num, pct, ic, refs, periodControl, wirePeriod, rangeOf, signKc, thumb } = window.U;
 
 async function render(m, st, extra, alive) {
   st.period = st.period || 'year';
@@ -10,14 +10,15 @@ async function render(m, st, extra, alive) {
   const salesByWh = new Map(D.byWarehouse.map(w => [w.label, w]));
   m.innerHTML = `
     <div class="top"><div><h1>Přehled</h1><p>${C.fmtDate(D.from)} – ${C.fmtDate(D.to)}</p></div><span class="sp"></span>${periodControl(st, 'dash')}</div>
-    ${empty ? `<div class="banner"><div><b>Vítej v SneakerStock&amp;Management.</b><div class="small">Začni přidáním zboží do skladu nebo zaevidováním nákupu. Sklady (vlastní i externí) založíš v Skladech.</div></div><span class="sp"></span><button class="btn primary sm" data-go="stock">Přidat zboží</button></div>` : ''}
+    ${empty ? `<div class="banner"><div><b>Vítej v Milda Stock Manageru.</b><div class="small">Začni přidáním zboží do skladu nebo zaevidováním nákupu. Sklady (vlastní i externí) založíš v Skladech.</div></div><span class="sp"></span><button class="btn primary sm" data-go="stock">Přidat zboží</button></div>` : ''}
     <div class="kpis">
-      <div class="kpi lead"><span>Hodnota skladu</span><b>${kc(D.stock.value)}</b><em>${num(D.stock.count)} ks skladem · ${num(D.stock.listed)} vystaveno</em></div>
-      <div class="kpi"><span>Tržby za období</span><b>${kc(t.revenue)}</b><em>${num(t.count)} prodejů</em></div>
-      <div class="kpi"><span>Čistý zisk za období</span><b>${signKc(t.profit)}</b><em>marže ${pct(t.margin)}${t.noPurchase ? ` · ${t.noPurchase} bez nákupní ceny` : ''}</em></div>
-      <div class="kpi"><span>Tento měsíc</span><b>${kc(D.month.revenue)}</b><em>zisk ${kc(D.month.profit)} · ${num(D.month.count)} prodejů</em></div>
+      <div class="kpi lead"><span>Hodnota skladu</span><b>${kc0(D.stock.value)}</b><em>${num(D.stock.count)} ks skladem · ${num(D.stock.listed)} vystaveno</em></div>
+      <div class="kpi"><span>Tržby za období</span><b>${kc0(t.revenue)}</b><em>${num(t.count)} prodejů</em></div>
+      <div class="kpi"><span>Čistý zisk za období</span><b>${signKc0(t.profit)}</b><em>marže ${pct(t.margin)}${t.noPurchase ? ` · ${t.noPurchase} bez nákupní ceny` : ''}</em></div>
+      <div class="kpi"><span>Zisk po nákladech</span><b>${signKc0(t.profit - D.expenses.total)}</b><em>náklady ${kc(D.expenses.total)} · <a href="#" data-go="expenses" style="color:var(--accent)">zobrazit</a></em></div>
+      <div class="kpi"><span>Tento měsíc</span><b>${kc0(D.month.revenue)}</b><em>zisk ${kc(D.month.profit)}${D.expenses.month ? `, po nákladech ${kc(D.month.profit - D.expenses.month)}` : ''} · ${num(D.month.count)} prodejů</em></div>
       <div class="kpi"><span>Vratky</span><b>${num(D.returns.open)} otevřených</b><em>míra vratek ${pct(D.returns.rate)} (${num(D.returns.count)})</em></div>
-      ${D.unpaid ? `<div class="kpi"><span>K vyplacení vlastníkům</span><b>${kc(D.unpaid)}</b><em><a href="#" data-unpaid style="color:var(--accent)">zobrazit prodeje</a></em></div>` : ''}
+      ${D.unpaid ? `<div class="kpi"><span>K vyplacení vlastníkům</span><b>${kc0(D.unpaid)}</b><em><a href="#" data-unpaid style="color:var(--accent)">zobrazit prodeje</a></em></div>` : ''}
     </div>
     <div class="panel"><h2>Tržby a zisk po měsících <small>sloupec = tržby, v bublině i zisk</small></h2><div id="ch-months"></div></div>
     <div class="cols">

@@ -1,7 +1,7 @@
 // Sklad: every physical piece, filters, bulk actions, adding goods, piece and product detail.
 (function () {
 'use strict';
-const { C, api, $, $$, esc, kc, num, ic, toast, call, modal, confirmBox, formData, onSave, refs, loadRefs, mainWh, opts, whOptions, mapOpts, listOpts, datalists, statusPill, whPill, thumb, prodCell, moneyIn, onType } = window.U;
+const { C, api, $, $$, esc, kc, num, ic, toast, call, modal, confirmBox, formData, onSave, refs, loadRefs, mainWh, opts, whOptions, mapOpts, listOpts, datalists, condPicker, condOptions, statusPill, whPill, thumb, prodCell, moneyIn, onType } = window.U;
 
 const STATUS_FILTER = [['aktivni', 'Skladem + vystavené'], ['skladem', 'Skladem'], ['vystaveno', 'Vystaveno'], ['prodane', 'Prodané'], ['vraceno', 'Vrácené (na cestě)'], ['odepsano', 'Odepsané'], ['vse', 'Vše']];
 const SORTS = [['new', 'Nejnovější'], ['name', 'Název A–Z'], ['size', 'Velikost'], ['price', 'Nákupní cena'], ['bought', 'Datum nákupu']];
@@ -11,16 +11,17 @@ async function render(m, st, extra, alive) {
   if (extra && extra.warehouse_id) { st.wh = String(extra.warehouse_id); st.status = 'aktivni'; }
   if (extra && extra.product_id) { st.q = extra.sku || ''; }
   const f = { warehouse_id: st.wh || undefined, status: st.status, condition: st.condition || undefined, size: st.size || undefined, brand: st.brand || undefined, q: st.q || undefined, sort: st.sort };
-  const L = await api.call('listItems', f); if (!alive()) return;
+  const [L, imgs] = await Promise.all([api.call('listItems', f), api.call('imageStats').catch(() => ({ missing: 0 }))]); if (!alive()) return;
   const visible = new Set(L.rows.map(r => r.id)); for (const id of [...st.sel]) if (!visible.has(id)) st.sel.delete(id);
   const selRows = L.rows.filter(r => st.sel.has(r.id));
   m.innerHTML = `
     <div class="top"><div><h1>Sklad</h1><p>${num(L.count)} ks · nákupní hodnota ${kc(L.value)}</p></div><span class="sp"></span>
+      ${imgs.missing || imgJob ? `<button class="btn" id="imgs">${ic('img')}${imgJob && imgJob.state === 'running' ? `Hledám obrázky ${imgJob.done}/${imgJob.total}` : `Dohledat obrázky (${num(imgs.missing)})`}</button>` : ''}
       <button class="btn primary" id="add">${ic('plus')}Přidat zboží</button></div>
     <div class="toolbar">
       <select id="f-wh">${whOptions(st.wh, 'Všechny sklady')}</select>
       <select id="f-status">${opts(STATUS_FILTER, st.status)}</select>
-      <select id="f-cond">${mapOpts(C.CONDITIONS, st.condition, 'Každý stav zboží')}</select>
+      <select id="f-cond">${condOptions(st.condition, 'Každý stav zboží')}</select>
       <select id="f-brand">${listOpts(refs.options.brands, st.brand, 'Všechny značky')}</select>
       <select id="f-size">${listOpts(refs.options.sizes, st.size, 'Všechny velikosti')}</select>
       <input type="search" id="f-q" placeholder="Hledat název, SKU, poznámku…" value="${esc(st.q || '')}">
@@ -34,7 +35,7 @@ async function render(m, st, extra, alive) {
     ${L.rows.length ? `<div class="tablewrap"><table class="t"><thead><tr><th class="cb"><input type="checkbox" id="all" ${selRows.length && selRows.length === L.rows.length ? 'checked' : ''}></th>
       <th>Produkt</th><th>Velikost</th><th>Stav zboží</th><th>Sklad</th><th>Status</th><th class="n">Nákupní cena</th><th>Nákup</th><th>Umístění</th><th></th></tr></thead><tbody>
       ${L.rows.map(r => `<tr class="click ${st.sel.has(r.id) ? 'sel' : ''}" data-id="${r.id}"><td class="cb"><input type="checkbox" data-cb="${r.id}" ${st.sel.has(r.id) ? 'checked' : ''}></td>
-        <td>${prodCell(r)}</td><td><b>${esc(r.size)}</b></td><td>${esc(C.CONDITIONS[r.condition])}</td><td>${esc(r.warehouse_name)}</td><td>${statusPill(r.status)}</td>
+        <td>${prodCell(r)}</td><td><b>${esc(r.size)}</b></td><td class="small">${esc(C.condLabel(r.condition))}</td><td>${esc(r.warehouse_name)}</td><td>${statusPill(r.status)}</td>
         <td class="n">${kc(r.purchase_price)}</td><td class="small">${C.fmtDate(r.bought_at)}${r.supplier ? `<br><span class="muted">${esc(r.supplier)}</span>` : ''}</td><td class="small muted">${esc(r.location || '')}</td>
         <td>${C.IN_STOCK.includes(r.status) ? `<button class="btn sm" data-sell="${r.id}">Prodat</button>` : ''}</td></tr>`).join('')}
       </tbody></table></div>` : `<div class="panel empty"><h3>${st.q || st.brand || st.size || st.condition || st.wh ? 'Nic neodpovídá filtrům' : 'Sklad je zatím prázdný'}</h3><p>${st.q || st.brand || st.size || st.condition || st.wh ? 'Zkus filtry upravit.' : 'Přidej první zboží tlačítkem nahoře, nebo zaeviduj celý nákup v Nákupech.'}</p></div>`}`;
@@ -44,6 +45,7 @@ async function render(m, st, extra, alive) {
   bind('#f-wh', 'wh'); bind('#f-status', 'status'); bind('#f-cond', 'condition'); bind('#f-brand', 'brand'); bind('#f-size', 'size'); bind('#f-sort', 'sort');
   onType($('#f-q', m), (v) => { st.q = v; rerender().then(() => { const q = $('#f-q'); if (q) { q.focus(); q.setSelectionRange(q.value.length, q.value.length); } }); });
   $('#add', m).onclick = () => addDialog(rerender);
+  const ib = $('#imgs', m); if (ib) ib.onclick = () => imagesDialog(imgs, rerender);
   const all = $('#all', m); if (all) all.onchange = () => { if (all.checked) L.rows.forEach(r => st.sel.add(r.id)); else st.sel.clear(); rerender(); };
   $$('[data-cb]', m).forEach(cb => { cb.onclick = (e) => e.stopPropagation(); cb.onchange = () => { const id = +cb.dataset.cb; cb.checked ? st.sel.add(id) : st.sel.delete(id); rerender(); }; });
   $$('tr[data-id]', m).forEach(tr => tr.onclick = (e) => { if (e.target.closest('button,input')) return; itemDialog(+tr.dataset.id, rerender); });
@@ -94,7 +96,7 @@ function addDialog(done, preset = {}) {
       <label class="f">Značka<input type="text" name="brand" list="dl-brands" value="${esc(preset.brand || '')}"></label>
       <label class="f">Kategorie<input type="text" name="category" list="dl-cats" value="${esc(preset.category || '')}"></label>
       <label class="f">Sklad <b>*</b><select name="warehouse_id">${whOptions(preset.warehouse_id || mainWh()?.id)}</select></label>
-      <label class="f">Stav zboží <b>*</b><select name="condition">${mapOpts(C.CONDITIONS, 'nove')}</select></label>
+      <label class="f">Stav zboží<span>${condPicker('nove')}</span></label>
       <label class="f">Datum nákupu<input type="date" name="bought_at" value="${C.isoDay()}"></label>
       <label class="f">Dodavatel<input type="text" name="supplier" list="dl-suppliers"></label>
       <label class="f">Umístění ve skladu<input type="text" name="location" placeholder="např. regál B3"></label>
@@ -146,7 +148,7 @@ async function itemDialog(id, done) {
     ${datalists()}
     <div class="form three">
       <label class="f">Velikost<input type="text" name="size" list="dl-sizes" value="${esc(it.size)}"></label>
-      <label class="f">Stav zboží<select name="condition">${mapOpts(C.CONDITIONS, it.condition)}</select></label>
+      <label class="f" style="grid-column:span 2">Stav zboží<span>${condPicker(it.condition)}</span></label>
       <label class="f">Nákupní cena (Kč)<input type="text" name="purchase_price" value="${esc(moneyIn(it.purchase_price))}"></label>
       <label class="f">Status<select name="status" ${editable ? '' : 'disabled'}>${editable ? opts([['skladem', 'Skladem'], ['vystaveno', 'Vystaveno']], it.status) : `<option>${esc(C.STATUSES[it.status])}</option>`}</select></label>
       <label class="f">Datum nákupu<input type="date" name="bought_at" value="${esc(it.bought_at || '')}"></label>
@@ -180,6 +182,8 @@ async function productDialog(pid, done) {
       <label class="f">Značka<input type="text" name="brand" list="dl-brands" value="${esc(p.brand || '')}"></label><label class="f">Kategorie<input type="text" name="category" list="dl-cats" value="${esc(p.category || '')}"></label>
       <label class="check wide"><input type="checkbox" name="hide_catalog" ${p.hide_catalog ? 'checked' : ''}> Skrýt z katalogu pro zákazníky</label></div>
     <h3 class="sec">Fotky <span class="muted" style="text-transform:none;letter-spacing:0;font-weight:500">první je hlavní, zmenší se automaticky</span></h3><div class="photos" data-photos data-skip>${photosHtml()}</div>
+    <div class="row" style="margin-top:10px" data-skip><button class="btn sm" data-stockx>${ic('sync')}Najít na StockX podle SKU</button><button class="btn sm ghost" data-manual>Hledat ručně v prohlížeči</button>
+      <input type="text" data-imgurl placeholder="nebo vlož odkaz na obrázek (https://…)" style="flex:1;min-width:220px"><button class="btn sm" data-imgurl-go>Přidat</button></div>
     <p class="small muted">Skladem ${num(p.counts.in_stock || 0)} ks z ${num(p.counts.total || 0)} evidovaných.</p>
     <div class="foot"><button class="btn ghost" data-items>Zobrazit kusy</button><span class="sp"></span><button class="btn" data-close>Zavřít</button><button class="btn primary" data-save>Uložit</button></div>`,
   (root, close) => {
@@ -192,8 +196,57 @@ async function productDialog(pid, done) {
     wire();
     $('[data-close]', root).onclick = () => { close(); done && done(); };
     $('[data-items]', root).onclick = () => { close(); window.App.go('stock', { product_id: pid, sku: p.sku }); };
+    $('[data-manual]', root).onclick = () => window.U.sys('open', 'https://stockx.com/search?s=' + encodeURIComponent(p.sku || p.name));
+    $('[data-imgurl-go]', root).onclick = async () => { const u = $('[data-imgurl]', root).value.trim(); const r = await window.U.sys('addProductImageUrl', pid, u).catch(() => null); if (r) { p = r; wire(); $('[data-imgurl]', root).value = ''; toast('Obrázek přidán'); } };
+    $('[data-stockx]', root).onclick = async (ev) => {
+      const b = ev.currentTarget; if (imgJob && imgJob.state === 'running') return toast('Už běží hledání obrázků, počkej na jeho konec.', true);
+      b.disabled = true; b.textContent = 'Hledám na StockX…';
+      watchOne = async (job) => { if (job.state === 'running') return; watchOne = null; b.disabled = false; b.textContent = 'Najít na StockX podle SKU';
+        const fresh = await api.call('getProduct', pid).catch(() => null); if (fresh) { p = fresh; wire(); }
+        if (job.found) toast('Obrázek nalezen'); else if (job.state === 'blocked') toast('StockX teď hledání nepustil. Zkus to za chvíli nebo ručně.', true); else toast((job.missed[0] && job.missed[0].reason) || 'Na StockX se nenašel', true); };
+      await window.U.sys('findImages', { productIds: [pid], force: true });
+    };
     onSave($('[data-save]', root), async () => { await call('saveProduct', { id: pid, ...formData(root) }); toast('Uloženo'); close(); await loadRefs(); done && done(); });
   });
+}
+
+// ---------- pictures from StockX (the search itself runs in the main process) ----------
+let imgJob = null, watchAll = null, watchOne = null;
+api.on('images:progress', (job) => { imgJob = job; if (watchAll) watchAll(job); if (watchOne) watchOne(job); });
+function imagesDialog(stats, done) {
+  modal('<div data-wrap></div>', (root, close) => {
+    const wrap = $('[data-wrap]', root);
+    const draw = () => {
+      const j = imgJob; const running = j && j.state === 'running';
+      if (!j) {
+        const mins = Math.max(1, Math.round(stats.missing * 7 / 60));
+        wrap.innerHTML = `<h2>Dohledat obrázky</h2>
+          <p>Ke <b>${num(stats.missing)}</b> produktům skladem chybí obrázek. Aplikace je dohledá na <b>StockX</b> podle SKU: najde produkt, ověří, že SKU sedí, a uloží jeho hlavní obrázek (bílé pozadí).</p>
+          <p class="small muted">Trvá to zhruba ${mins} min (pár vteřin na produkt, aby to StockX nebral jako útok). Mezitím můžeš normálně pracovat, okno klidně zavři. Produkty bez SKU se hledají podle názvu a uloží se jen při téměř shodném názvu.</p>
+          ${stats.notFound ? `<label class="check"><input type="checkbox" id="retry"> Zkusit znovu i ${num(stats.notFound)} produktů, které se minule nenašly</label>` : ''}
+          <div class="foot"><button class="btn" data-close>Zavřít</button><button class="btn primary" data-start>${ic('img')}Spustit hledání</button></div>`;
+      } else {
+        const pctDone = j.total ? Math.round(j.done / j.total * 100) : 100;
+        wrap.innerHTML = `<h2>Obrázky ze StockX ${running ? '<span class="pill">běží</span>' : j.state === 'blocked' ? '<span class="pill bad">zastaveno StockX</span>' : '<span class="pill ok">hotovo</span>'}</h2>
+          <div class="bar-h" style="height:10px"><i style="width:${pctDone}%"></i></div>
+          <div class="kpis" style="margin-top:14px"><div class="kpi"><span>Prohledáno</span><b>${num(j.done)} / ${num(j.total)}</b></div><div class="kpi lead"><span>Nalezeno</span><b>${num(j.found)}</b></div><div class="kpi"><span>Nenalezeno</span><b>${num(j.missed.length)}</b></div></div>
+          ${running ? `<p class="small muted">Teď hledám: ${esc(j.current || '…')}</p>` : ''}
+          ${j.state === 'blocked' ? '<div class="banner warn"><div>StockX začal chtít ověření, že nejsi robot, a hledání zastavil. Zkus to znovu za pár desítek minut. Co se našlo, zůstává uložené.</div></div>' : ''}
+          ${!running && j.missed.length ? `<h3 class="sec">Nenalezené <span class="muted" style="text-transform:none;letter-spacing:0;font-weight:500">obrázek můžeš přidat ručně v detailu produktu (soubor nebo odkaz)</span></h3>
+            <div class="list" style="max-height:260px;overflow:auto">${j.missed.map(x => `<div class="li"><span class="sp">${esc(x.name)} <span class="muted small">${esc(x.sku || '')}</span></span><span class="small muted">${esc(x.reason)}</span><button class="btn sm ghost" data-search="${esc(x.sku || x.name)}">StockX</button><button class="btn sm" data-prod="${x.id}">Otevřít</button></div>`).join('')}</div>` : ''}
+          <div class="foot">${running ? '<button class="btn danger" data-stop>Zastavit</button>' : ''}<span class="sp"></span><button class="btn" data-close>Zavřít</button>${running ? '' : '<button class="btn primary" data-again>Nové hledání</button>'}</div>`;
+      }
+      const on = (sel, fn) => { const e = $(sel, wrap); if (e) e.onclick = fn; };
+      on('[data-close]', () => { watchAll = null; close(); done(); });
+      on('[data-start]', async () => { const retry = $('#retry', wrap); const r = await window.U.sys('findImages', { retryMisses: !!(retry && retry.checked) }); if (r && r.running) toast('Hledání už běží.'); });
+      on('[data-stop]', () => window.U.sys('findImagesStop'));
+      on('[data-again]', async () => { stats = await api.call('imageStats').catch(() => stats); imgJob = null; draw(); });
+      $$('[data-search]', wrap).forEach(b => b.onclick = () => window.U.sys('open', 'https://stockx.com/search?s=' + encodeURIComponent(b.dataset.search)));
+      $$('[data-prod]', wrap).forEach(b => b.onclick = () => { watchAll = null; close(); productDialog(+b.dataset.prod, done); });
+    };
+    watchAll = () => draw(); draw();
+    window.U.sys('findImagesState').then(j => { if (j) { imgJob = j; draw(); } }).catch(() => {});
+  }, { wide: true });
 }
 
 window.Pages.stock = { render };

@@ -1,4 +1,4 @@
-/* SneakerStock&Management. Look taken over from Sajmon Studio: night violet surfaces, one loud yellow accent. */
+/* Milda Stock Manager. Look taken over from Sajmon Studio: night violet surfaces, one loud yellow accent. */
 @font-face { font-family: 'Inter'; src: url(fonts/Inter-Regular.otf); font-weight: 400; }
 @font-face { font-family: 'Inter'; src: url(fonts/Inter-Medium.otf); font-weight: 500; }
 @font-face { font-family: 'Inter'; src: url(fonts/Inter-SemiBold.otf); font-weight: 600; }
@@ -97,12 +97,12 @@ h3.sec { font: 700 14px 'Inter Display'; margin: 18px 0 8px; color: var(--muted)
 .pill.r-zamitnuto { background: var(--line); color: var(--muted); }
 
 /* KPIs */
-.kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; margin-bottom: 14px; }
+.kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(185px, 1fr)); gap: 12px; margin-bottom: 14px; }
 .kpi { background: rgba(28, 24, 64, .86); border: 1px solid var(--line); border-radius: var(--radius); padding: 14px 16px; }
 .kpi > span { color: var(--muted); font-size: 12.5px; display: block; }
-.kpi b { display: block; font: 700 24px/1.2 'Inter Display'; font-variant-numeric: tabular-nums; margin-top: 2px; overflow-wrap: anywhere; }
+.kpi b { display: block; font: 700 22px/1.2 'Inter Display'; font-variant-numeric: tabular-nums; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .kpi em { font-style: normal; color: var(--muted); font-size: 12px; }
-.kpi.lead b { color: var(--accent); font-weight: 900; font-size: 28px; }
+.kpi.lead b { color: var(--accent); font-weight: 900; font-size: 25px; }
 
 /* tables */
 .toolbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 12px; }
@@ -164,6 +164,9 @@ table.t tfoot td { font-weight: 700; background: var(--surface); position: stick
 .lines { display: grid; gap: 6px; }
 .lines .ln { display: grid; gap: 6px; align-items: center; }
 .lines .ln.head { color: var(--muted); font-size: 12px; font-weight: 600; }
+.condpick { display: flex; gap: 6px 14px; flex-wrap: wrap; align-items: center; margin-top: 7px; min-height: 26px; }
+.condpick.compact { gap: 2px 8px; margin-top: 0; font-size: 12px; }
+.condpick.compact .check { font-size: 12px; gap: 4px; }
 .lines .x { border: 0; background: none; color: var(--muted); cursor: pointer; font-size: 18px; padding: 0 6px; }
 .lines .x:hover { color: var(--red); }
 

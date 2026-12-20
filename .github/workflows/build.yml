@@ -36,6 +36,6 @@ jobs:
           files=(dist/*.exe dist/*.exe.blockmap dist/latest.yml)
           if [ ! -f dist/latest.yml ] || [ ${#files[@]} -lt 2 ]; then echo "Chybí instalačka nebo latest.yml"; ls -la dist; exit 1; fi
           if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" --title "SneakerStock&Management $V" --notes "Instalačka pro Windows: stáhni SneakerStock-Management-Setup-$V.exe níž v Assets." --target "${{ github.sha }}" --latest
+            gh release create "$TAG" --title "Milda Stock Manager $V" --notes "Instalačka pro Windows: stáhni Milda-Stock-Manager-Setup-$V.exe níž v Assets." --target "${{ github.sha }}" --latest
           fi
           gh release upload "$TAG" "${files[@]}" --clobber

@@ -27,7 +27,7 @@ async function render(m, st, extra, alive) {
         <label class="f">Když u ceny není vidět měna, je to<select id="defcur">${opts(C.CURRENCIES.map(c => [c, c]), st.defCur)}</select></label>
         ${st.kind === 'sales' ? `<label class="f">Řádky bez data prodeje<select id="nodate">${opts([['previous', 'Převzít datum předchozího řádku'], ['skip', 'Přeskočit (ukázat jako chybu)']], st.missingDate)}</select></label>` : ''}
       </div>
-      ${st.kind === 'inventory' ? '<p class="small muted">Stav zboží podle poznámky: „b-grade“ = <b>B-grade</b>, „half“, „halfbox“, „bez víka“ = <b>Krabice bez víka</b>, jinak <b>Nové s krabicí</b>. Celý text poznámky se uloží ke kusu. Řádky jen s nadpisem (např. „Air Max DN“) se přeskočí. Ceny v cizí měně se přepočítají kurzem ČNB z dneška.</p>' : `
+      ${st.kind === 'inventory' ? '<p class="small muted">Stav zboží podle poznámky: „half“, „halfbox“, „bez víka“ = <b>Krabice bez víka</b>, „b-grade“ = <b>B-grade</b>, „orange“ = <b>Oranžová krabice</b> (může jich být víc najednou), jinak <b>Nové s krabicí</b>. Celý text poznámky se uloží ke kusu. Řádky jen s nadpisem (např. „Air Max DN“) se přeskočí. Ceny v cizí měně se přepočítají kurzem ČNB z dneška.</p>' : `
         <h3 class="sec">Nákupní ceny <span class="muted" style="text-transform:none;letter-spacing:0;font-weight:500">volitelné, když je prodeje nemají</span></h3>
         <div class="row"><select id="msrc" style="width:auto">${opts([['', 'Bez nákupních cen'], ...b.sheets.map(s => ['same:' + s.name, `List „${s.name}“ v tomto souboru`]), ...(st.match && st.match.book && st.match.book.id !== b.id ? st.match.book.sheets.map(s => ['other:' + s.name, `${st.match.book.name}: list „${s.name}“`]) : [])], st.match ? (st.match.book.id === b.id ? 'same:' : 'other:') + st.match.sheet : '')}</select>
           <button class="btn sm" id="mpick">Jiný soubor…</button><input type="text" id="murl" placeholder="nebo odkaz na Google Sheets" style="width:280px"><button class="btn sm" id="mload">Načíst</button></div>
@@ -67,6 +67,7 @@ function previewHtml(st, p) {
       <div class="kpi"><span>Chyby</span><b class="${t.errors ? 'down' : ''}">${num(t.errors)}</b><em>tyhle řádky se nenaimportují</em></div>
       <div class="kpi"><span>Možné duplicity</span><b>${num(t.dups)}</b><em>už jsou v aplikaci</em></div>
     </div>
+    ${p.totals.colors && (p.totals.colors.green || p.totals.colors.red || p.totals.colors.orange) ? `<h3 class="sec">Barvy řádků</h3><label class="check"><input type="checkbox" id="colors" ${st.colors !== false ? 'checked' : ''}> Podle barvy názvu: <span class="pill ok">zelená = vyplaceno (${num(p.totals.colors.green)})</span> <span class="pill bad">červená = nezaplaceno (${num(p.totals.colors.red)})</span> <span class="pill warn">oranžová = vratka (${num(p.totals.colors.orange)})</span></label><p class="small muted">Vratka se uloží jako vyřešená s vrácením celé částky, takže prodej nebude mít zisk ani ztrátu. Nezaplacené najdeš v Prodejích přes filtr.</p>` : ''}
     ${p.channels && p.channels.length ? `<h3 class="sec">Platformy a kanály <span class="muted" style="text-transform:none;letter-spacing:0;font-weight:500">${num(p.channels.length)} různých hodnot ve sloupci „kde“</span></h3>
       ${unknown.length ? `<div class="row" style="margin-bottom:8px"><span class="small">Všech ${num(unknown.length)} neznámých (lidé, menší obchody) najednou:</span><select id="bulkch" style="width:auto">${opts([['', '— vyber —'], ['new', 'Každý jako nový kanál'], ['none', 'Bez kanálu'], ...refs.allChannels.map(c => [String(c.id), c.name])], '')}</select></div>` : ''}
       <div class="tablewrap" style="max-height:340px"><table class="t"><thead><tr><th>Ve sloupci</th><th class="n">Prodejů</th><th>V aplikaci</th></tr></thead><tbody>
@@ -76,7 +77,7 @@ function previewHtml(st, p) {
     <h3 class="sec">Řádky <label class="check" style="display:inline-flex;margin-left:10px;text-transform:none;letter-spacing:0;font-weight:500"><input type="checkbox" id="onlywarn" ${st.onlyWarn ? 'checked' : ''}> jen s upozorněním nebo duplicitou (${num(p.rows.filter(r => r.warn.length || r.dup).length)})</label></h3>
     <div class="tablewrap" style="max-height:460px"><table class="t"><thead><tr><th>List · řádek</th>${inv ? '<th>Produkt</th><th>Vel.</th><th>Stav</th><th class="n">Cena</th><th class="n">V Kč</th>' : '<th>Datum</th><th>Produkt</th><th>Vel.</th><th>Kanál</th><th class="n">Cena</th><th class="n">Nákup</th><th class="n">Zisk</th><th>Peníze</th>'}<th>Poznámka</th></tr></thead><tbody>
     ${rows.slice(0, 300).map(r => `<tr${r.dup ? ' style="opacity:.55"' : ''}><td class="small muted">${esc(r.sheet)} · ${r.row}</td>
-      ${inv ? `<td><div class="pname"><b>${esc(r.name)}</b><span>${esc(r.sku || 'bez SKU')}</span></div></td><td><b>${esc(r.size)}</b>${r.qty > 1 ? ` ×${r.qty}` : ''}</td><td class="small">${esc(C.CONDITIONS[r.condition])}</td><td class="n">${kc(r.price.amount, r.price.cur)}</td><td class="n">${kc(r.priceCzk)}</td>`
+      ${inv ? `<td><div class="pname"><b>${esc(r.name)}</b><span>${esc(r.sku || 'bez SKU')}</span></div></td><td><b>${esc(r.size)}</b>${r.qty > 1 ? ` ×${r.qty}` : ''}</td><td class="small">${esc(C.condLabel(r.condition))}</td><td class="n">${kc(r.price.amount, r.price.cur)}</td><td class="n">${kc(r.priceCzk)}</td>`
         : `<td class="small">${C.fmtDate(r.date)}</td><td><div class="pname"><b>${esc(r.name)}</b><span>${esc(r.sku || '')}</span></div></td><td><b>${esc(r.size || '')}</b></td><td class="small">${esc(r.channelRaw || '–')}</td><td class="n">${kc(r.price.amount, r.price.cur)}</td><td class="n">${r.buyCzk != null ? kc(r.buyCzk) : '<span class="muted">–</span>'}</td><td class="n">${signKc(r.profit)}</td><td class="small">${r.received === 1 ? '✓' : r.received === 0 ? '<span class="down">čeká</span>' : ''}</td>`}
       <td class="small">${r.dup ? '<span class="pill">duplicita</span> ' : ''}${r.warn.map(w => `<span class="pill warn" title="${esc(w)}">${esc(w.length > 40 ? w.slice(0, 40) + '…' : w)}</span>`).join(' ')} ${esc(r.note || '')}</td></tr>`).join('')}
     </tbody></table></div>${rows.length > 300 ? `<p class="muted small">Zobrazeno prvních 300 z ${num(rows.length)} řádků.</p>` : ''}
@@ -104,6 +105,7 @@ function wire(m, st) {
   on('#wh', 'onchange', (e) => { st.warehouse_id = e.target.value; });
   on('#defcur', 'onchange', (e) => { st.defCur = e.target.value; if (st.preview) analyze(); });
   on('#nodate', 'onchange', (e) => { st.missingDate = e.target.value; if (st.preview) analyze(); });
+  on('#colors', 'onchange', (e) => { st.colors = e.target.checked; if (st.preview) analyze(); });
   on('#msrc', 'onchange', (e) => {
     const v = e.target.value; if (!v) { st.match = null; } else { const [where, ...rest] = v.split(':'); const sheet = rest.join(':'); st.match = { book: where === 'same' ? st.book : st.match.book, sheet, map: {} }; }
     if (st.preview) analyze(); else rerender();
@@ -114,7 +116,7 @@ function wire(m, st) {
   on('#analyze', 'onclick', () => analyze());
   async function analyze() {
     await work(async () => {
-      const p = await sys('importAnalyze', { book: st.book.id, kind: st.kind, sheets: st.sheets, map: st.map, defCur: st.defCur, missingDate: st.missingDate, manualRates: st.manualRates,
+      const p = await sys('importAnalyze', { book: st.book.id, kind: st.kind, sheets: st.sheets, map: st.map, defCur: st.defCur, missingDate: st.missingDate, colors: st.colors !== false, manualRates: st.manualRates,
         match: st.match ? { book: st.match.book.id, sheet: st.match.sheet, map: st.match.map } : null });
       st.preview = p;
     });

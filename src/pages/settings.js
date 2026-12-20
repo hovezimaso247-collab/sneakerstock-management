@@ -30,7 +30,7 @@ async function render(m, st, extra, alive) {
     const info = await sys('info').catch(() => ({})); const log = await sys('errorLog').catch(() => ''); if (!alive()) return;
     const u = info.update || {};
     const us = { dev: 'Vývojová verze (aktualizace se kontrolují jen v nainstalované aplikaci).', checking: 'Kontroluji…', latest: `Máš nejnovější verzi${u.at ? ` (ověřeno ${C.fmtDateTime(u.at)})` : ''}.`, downloading: `Stahuji verzi ${u.version || ''}… ${u.percent || 0} %`, ready: `Verze ${u.version} je stažená a nainstaluje se po restartu.`, error: `Kontrola se nepovedla: ${u.error || ''}`, idle: 'Kontrola proběhne chvíli po spuštění.' }[u.state || 'idle'];
-    body = `<div class="panel"><h2>${esc(info.name || 'SneakerStock&Management')} <small>verze ${esc(info.version || '')}</small></h2>
+    body = `<div class="panel"><h2>${esc(info.name || 'Milda Stock Manager')} <small>verze ${esc(info.version || '')}</small></h2>
       <p>${esc(us)}</p><div class="row"><button class="btn" id="chk">${ic('sync')}Zkontrolovat aktualizace</button>${u.state === 'ready' ? '<button class="btn primary" id="inst">Restartovat a aktualizovat</button>' : ''}</div>
       <p class="muted small" style="margin-top:14px">Data: ${esc(info.dataDir || '')} <a href="#" id="opendir" style="color:var(--accent)">otevřít složku</a></p></div>
       <div class="panel" style="margin-top:14px"><h2>Záznam chyb <span class="sp"></span><button class="btn sm ghost" id="clr">Vymazat</button></h2>${log.trim() ? `<pre class="log">${esc(log)}</pre>` : '<p class="muted small">Žádné chyby.</p>'}</div>`;

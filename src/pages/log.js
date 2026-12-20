@@ -2,7 +2,7 @@
 (function () {
 'use strict';
 const { C, api, $, esc, num, opts, onType } = window.U;
-const KINDS = { sklad: 'Sklad', presun: 'Přesun', nakup: 'Nákup', prodej: 'Prodej', vratka: 'Vratka', produkt: 'Produkt', zaloha: 'Záloha', aplikace: 'Aplikace', chyba: 'Chyba' };
+const KINDS = { naklad: 'Náklad', sklad: 'Sklad', presun: 'Přesun', nakup: 'Nákup', prodej: 'Prodej', vratka: 'Vratka', produkt: 'Produkt', zaloha: 'Záloha', aplikace: 'Aplikace', chyba: 'Chyba' };
 
 async function render(m, st, extra, alive) {
   const rows = await api.call('listActivity', { kind: st.kind || undefined, q: st.q || undefined, limit: 500 }); if (!alive()) return;

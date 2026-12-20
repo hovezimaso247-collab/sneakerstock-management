@@ -1,4 +1,4 @@
-// SneakerStock&Management – Electron main process: window, tray, database, backups, updates.
+// Milda Stock Manager – Electron main process: window, tray, database, backups, updates.
 'use strict';
 const { app, BrowserWindow, ipcMain, shell, dialog, Notification, Tray, Menu, nativeImage, protocol, net } = require('electron');
 const path = require('path');
@@ -10,8 +10,9 @@ const fx = require('./lib/fx');
 const C = require('./lib/calc');
 const xlsx = require('./lib/xlsx');
 const importer = require('./lib/importer');
+const stockx = require('./lib/stockx');
 
-const APP_NAME = 'SneakerStock&Management';
+const APP_NAME = 'Milda Stock Manager';
 protocol.registerSchemesAsPrivileged([{ scheme: 'ssm', privileges: { standard: true, secure: true, supportFetchAPI: true } }]);
 app.commandLine.appendSwitch('lang', 'cs');
 app.setAppUserModelId('cz.sneakerstock.management');
@@ -146,6 +147,80 @@ function storeImage(src) {
   }
   const name = base + ext; fs.copyFileSync(src, path.join(imgDir(), name)); return name;
 }
+function storeImageBuffer(buf, ext = '.jpg') {
+  const base = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`; let img = nativeImage.createFromBuffer(buf);
+  if (!img.isEmpty()) { const { width, height } = img.getSize(); if (Math.max(width, height) > 1400) img = img.resize(width >= height ? { width: 1400, quality: 'best' } : { height: 1400, quality: 'best' }); const name = base + '.jpg'; fs.writeFileSync(path.join(imgDir(), name), img.toJPEG(88)); return name; }
+  const name = base + ext; fs.writeFileSync(path.join(imgDir(), name), buf); return name;
+}
+async function downloadImage(url) {
+  const r = await net.fetch(url); if (!r.ok) throw new Error(`obrázek se nestáhl (${r.status})`);
+  const type = r.headers.get('content-type') || ''; if (!/^image\//.test(type)) throw new Error('odkaz nevede na obrázek');
+  const buf = Buffer.from(await r.arrayBuffer()); if (buf.length < 2000) throw new Error('obrázek je prázdný');
+  return storeImageBuffer(buf, /png/.test(type) ? '.png' : /webp/.test(type) ? '.webp' : '.jpg');
+}
+
+// ---- pictures from StockX: a hidden window searches by SKU, opens the product, checks the SKU and takes its main picture ----
+let imgJob = null;
+const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+function stockxWindow() {
+  const w = new BrowserWindow({ show: false, width: 1280, height: 900, webPreferences: { partition: 'persist:stockx', images: false, backgroundThrottling: false, contextIsolation: true, sandbox: true } });
+  w.webContents.setUserAgent(`Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${process.versions.chrome} Safari/537.36`);
+  w.webContents.setAudioMuted(true); w.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  return w;
+}
+async function readPage(w, url, script, timeout = 15000) {
+  try { await w.loadURL(url); } catch (_) { /* redirects end in ERR_ABORTED, the page still loads */ }
+  const t0 = Date.now(); let r = null;
+  while (Date.now() - t0 < timeout) {
+    if (imgJob && imgJob.stop) return null;
+    r = await w.webContents.executeJavaScript(script, true).catch(() => null);
+    if (r && r.ready) return r; await sleep(600);
+  }
+  return r;
+}
+async function findImageFor(w, p) {
+  const q = stockx.hasRealSku(p.sku) ? p.sku : p.name;
+  const s = await readPage(w, stockx.searchUrl(q), stockx.SEARCH_JS);
+  if (!s) return { stop: true };
+  if (s.blocked) return { blocked: true };
+  for (const c of stockx.candidates(s.tiles, p)) {
+    await sleep(700 + Math.random() * 600);
+    const page = await readPage(w, c.href, stockx.PRODUCT_JS);
+    if (!page) return { stop: true }; if (page.blocked) return { blocked: true };
+    if (!stockx.verify(page, p)) continue;
+    // product confirmed: its main picture, or the picture named after the product address
+    let lastErr = null;
+    for (const url of [stockx.imageUrl(page), stockx.imageFromHref(c.href)].filter(Boolean)) {
+      try { return { file: await downloadImage(url), url: c.href }; } catch (e) { lastErr = e.message; }
+    }
+    return { error: lastErr || 'obrázek se nepodařilo stáhnout' };
+  }
+  return { none: true };
+}
+async function runImageJob(opts = {}) {
+  const list = opts.productIds && opts.productIds.length ? opts.productIds.map(id => svc.getProduct(db, id)).filter(p => !p.images.length || opts.force)
+    : svc.productsMissingImages(db, { retryMisses: !!opts.retryMisses });
+  const job = imgJob = { stop: false, total: list.length, done: 0, found: 0, missed: [], current: '', state: 'running', started: Date.now() };
+  const push = () => send('images:progress', { ...job, missed: job.missed.slice(-200) });
+  push(); let w = null;
+  try {
+    w = stockxWindow();
+    for (const p of list) {
+      if (job.stop) break;
+      job.current = p.name; push();
+      const r = await findImageFor(w, p).catch(e => ({ error: e.message }));
+      if (r.stop) break;
+      if (r.blocked) { job.state = 'blocked'; break; }
+      if (r.file) { svc.addProductImage(db, p.id, r.file); job.found++; }
+      else { svc.markImageMiss(db, p.id, r.error || 'nenalezeno'); job.missed.push({ id: p.id, name: p.name, sku: p.sku, reason: r.error || 'na StockX nenalezeno' }); }
+      job.done++; push();
+      await sleep(1200 + Math.random() * 1300);
+    }
+    if (job.state === 'running') job.state = job.stop ? 'stopped' : 'done';
+  } catch (e) { logError('images', e); job.state = 'error'; job.error = e.message; }
+  finally { try { w && w.destroy(); } catch (_) {} job.current = ''; push(); svc.addLog(db, 'produkt', `Dohledání obrázků: nalezeno ${job.found} z ${job.done}${job.state === 'blocked' ? ', StockX hledání zastavil' : ''}`); imgJob = null; }
+}
+
 const removeFile = (dir, name) => { if (!name) return; try { fs.unlinkSync(path.join(dir, path.basename(name))); } catch (_) {} };
 async function pickImages(multi = true) {
   const r = await dialog.showOpenDialog(win, { properties: ['openFile', ...(multi ? ['multiSelections'] : [])], filters: [{ name: 'Obrázky', extensions: ['jpg', 'jpeg', 'png', 'webp', 'gif'] }] });
@@ -195,6 +270,10 @@ function registerIpc() {
 
   // pictures
   ipcMain.handle('sys:addProductImages', async (_, productId) => { let p = null; for (const f of await pickImages()) p = svc.addProductImage(db, productId, storeImage(f)); return p; });
+  ipcMain.handle('sys:findImages', (_, opts) => { if (imgJob) return { running: true }; runImageJob(opts || {}); return { started: true }; });
+  ipcMain.handle('sys:findImagesStop', () => { if (imgJob) imgJob.stop = true; return true; });
+  ipcMain.handle('sys:findImagesState', () => imgJob ? { ...imgJob } : null);
+  ipcMain.handle('sys:addProductImageUrl', async (_, productId, url) => { if (!/^https?:\/\//i.test(String(url || '').trim())) throw new Error('Vlož odkaz na obrázek (začíná https://).'); try { return svc.addProductImage(db, productId, await downloadImage(String(url).trim())); } catch (e) { throw new Error('Obrázek se nepodařilo stáhnout: ' + e.message); } });
   ipcMain.handle('sys:removeProductImage', (_, imageId) => { const r = svc.removeProductImage(db, imageId); if (r) removeFile(imgDir(), r.file); return r && r.product; });
   ipcMain.handle('sys:addReturnPhotos', async (_, returnId) => { let r = null; for (const f of await pickImages()) r = svc.addReturnPhoto(db, returnId, storeImage(f)); return r; });
   ipcMain.handle('sys:removeReturnPhoto', (_, photoId) => { const r = svc.removeReturnPhoto(db, photoId); if (r) removeFile(imgDir(), r.file); return r && r.ret; });
@@ -208,6 +287,7 @@ function registerIpc() {
     return { file: name, name: path.basename(src) };
   });
   ipcMain.handle('sys:openAttachment', (_, name) => shell.openPath(path.join(attDir(), path.basename(String(name)))));
+  ipcMain.handle('sys:deleteExpense', (_, id) => { const r = svc.deleteExpense(db, id); removeFile(attDir(), r.attachment); return true; });
   ipcMain.handle('sys:deletePurchase', (_, id) => { const r = svc.deletePurchase(db, id); removeFile(attDir(), r.attachment); return true; });
 
   // import
@@ -228,7 +308,7 @@ function registerIpc() {
   // backups
   ipcMain.handle('sys:backups', () => listBackups());
   ipcMain.handle('sys:backupNow', async () => {
-    const r = await dialog.showSaveDialog(win, { title: 'Uložit zálohu', defaultPath: path.join(app.getPath('documents'), `SneakerStock-zaloha_${stamp()}.db`), filters: [{ name: 'Záloha', extensions: ['db'] }] });
+    const r = await dialog.showSaveDialog(win, { title: 'Uložit zálohu', defaultPath: path.join(app.getPath('documents'), `Milda-Stock-Manager-zaloha_${stamp()}.db`), filters: [{ name: 'Záloha', extensions: ['db'] }] });
     if (r.canceled || !r.filePath) return null; if (fs.existsSync(r.filePath)) fs.unlinkSync(r.filePath);
     db.backupTo(r.filePath); svc.addLog(db, 'zaloha', `Záloha uložena do ${r.filePath}`); return r.filePath;
   });
@@ -261,7 +341,7 @@ async function bookFromUrl(url) {
 async function analyzeImport(o) {
   const b = books.get(String(o.book)); if (!b) throw new Error('Soubor už není načtený, vyber ho prosím znovu.');
   const mb = o.match && o.match.book ? books.get(String(o.match.book)) : null;
-  const opts = { kind: o.kind, sheets: o.sheets, map: o.map, defCur: o.defCur || 'CZK', missingDate: o.missingDate || 'previous', match: mb ? { sheet: o.match.sheet, map: o.match.map } : null };
+  const opts = { kind: o.kind, sheets: o.sheets, map: o.map, defCur: o.defCur || 'CZK', missingDate: o.missingDate || 'previous', colors: o.colors !== false, match: mb ? { sheet: o.match.sheet, map: o.match.map } : null };
   // 1st pass finds which years have foreign money, then the ČNB rates for those years are loaded once
   const probe = importer.analyze(db, svc, b.wb, opts, () => 1, mb && mb.wb);
   let rateOf, rateError = null; const manual = o.manualRates || {};

@@ -59,12 +59,17 @@ const throwsMsg = (fn, re) => assert.throws(fn, (e) => re.test(e.message));
     lines: [{ size: '42', qty: 2, purchase_price: '2 500' }, { size: '43', qty: 1, purchase_price: '2600' }] });
   assert.equal(made.length, 3);
   let L = S.listItems(db, {}); assert.equal(L.count, 3); assert.equal(L.value, 760000); assert.equal(L.rows[0].warehouse_name, 'Hlavní sklad');
-  S.addItems(db, { sku: 'dd1391-100', size: '44', purchase_price: '2550', condition: 'nove_bez' }); const it44 = S.listItems(db, { size: '44' }).rows[0].id;
+  S.addItems(db, { sku: 'dd1391-100', size: '44', purchase_price: '2550', condition: 'bgrade' }); const it44 = S.listItems(db, { size: '44' }).rows[0].id;
   assert.equal(db.all('SELECT * FROM products').length, 1); ok('přidání kusů: více velikostí a počtů, párování podle SKU');
   throwsMsg(() => S.addItems(db, { sku: 'NEW-1', size: '42', purchase_price: '100', condition: 'nove' }), /název/);
   throwsMsg(() => S.addItems(db, { sku: 'DD1391-100', size: '42', purchase_price: 'abc', condition: 'nove' }), /platná částka/);
-  throwsMsg(() => S.addItems(db, { sku: 'DD1391-100', size: '42', purchase_price: '100' }), /stav zboží/); ok('povinná pole a kontrola ceny');
-  assert.equal(S.listItems(db, { q: 'panda' }).count, 4); assert.equal(S.listItems(db, { size: '42' }).count, 2); assert.equal(S.listItems(db, { condition: 'nove_bez' }).count, 1);
+  ok('povinná pole a kontrola ceny');
+  assert.equal(C.normCondition(['bgrade', 'bez_vika']), 'bez_vika+bgrade'); assert.equal(C.normCondition([]), 'nove'); assert.equal(C.normCondition('pouzite'), 'bgrade');
+  assert.equal(C.condLabel('bez_vika+bgrade'), 'Krabice bez víka · B-grade'); assert.equal(C.condLabel('nove'), 'Nové s krabicí');
+  const multi = S.addItems(db, { sku: 'DD1391-100', size: '41', purchase_price: '100', condition: 'bez_vika+oranzova' })[0];
+  assert.equal(S.listItems(db, { condition: 'oranzova' }).count, 1); assert.equal(S.listItems(db, { condition: 'bez_vika' }).count, 1); S.deleteItems(db, [multi]);
+  ok('stav zboží: více značek najednou (bez víka + B-grade + oranžová), filtr podle značky');
+  assert.equal(S.listItems(db, { q: 'panda' }).count, 4); assert.equal(S.listItems(db, { size: '42' }).count, 2); assert.equal(S.listItems(db, { condition: 'bgrade' }).count, 1);
   ok('filtry skladu: hledání, velikost, stav');
 
   // ---- transfers ----
@@ -126,8 +131,8 @@ const throwsMsg = (fn, re) => assert.throws(fn, (e) => re.test(e.message));
 
   // ---- returns: damaged, unsellable, rejected ----
   let r2 = S.createReturn(db, { sale_id: s3.id, reason: 'poskozeno', refund: '180' });
-  r2 = S.updateReturn(db, r2.id, { goods_state: 'damaged', new_condition: 'poskozena', status: 'zkontrolovano' });
-  assert.equal(S.getItem(db, made[2]).condition, 'poskozena'); assert.equal(S.getItem(db, made[2]).status, 'skladem');
+  r2 = S.updateReturn(db, r2.id, { goods_state: 'damaged', status: 'zkontrolovano' });
+  assert.equal(S.getItem(db, made[2]).condition, 'bgrade'); assert.equal(S.getItem(db, made[2]).status, 'skladem');
   const s6 = S.sellItem(db, { item_id: it44, channel_id: nordic.id, date: '2026-12-15', price: '3000' });
   let r3 = S.createReturn(db, { sale_id: s6.id, reason: 'legit', refund: '3000' });
   S.updateReturn(db, r3.id, { goods_state: 'unsellable', status: 'vyreseno' });
@@ -185,7 +190,7 @@ const throwsMsg = (fn, re) => assert.throws(fn, (e) => re.test(e.message));
   assert.equal(I.size({ v: 38 + 2 / 3 }), '38 2/3'); assert.equal(I.size({ v: '48 1/2' }), '48.5'); assert.equal(I.size({ v: 44 }), '44'); assert.equal(I.size({ v: '42,5' }), '42.5');
   assert.equal(I.dateOf({ v: '08.01.' }, '2025'), '2025-01-08'); assert.equal(I.dateOf({ v: '6.11' }, '2023'), '2023-11-06'); assert.equal(I.dateOf({ v: '31.02.' }, '2025'), null); assert.equal(I.dateOf({ v: '2024-03-05', f: 'date' }), '2024-03-05');
   assert.deepEqual(I.money({ v: 150, f: '[$€]#,##0' }, 'CZK'), { amount: 15000, cur: 'EUR', guessed: false }); assert.equal(I.money({ v: '2 167,5 Kč' }, 'CZK').amount, 216750);
-  assert.equal(I.conditionOf('Half + B-Grade'), 'bgrade'); assert.equal(I.conditionOf('halfbox blbej label'), 'bez_vika'); assert.equal(I.conditionOf('full'), 'nove'); assert.equal(I.yesNo({ v: 'mám' }), 1); assert.equal(I.yesNo({ v: 'nemam' }), 0);
+  assert.equal(I.conditionOf('Half + B-Grade'), 'bez_vika+bgrade'); assert.equal(I.conditionOf('half orange - bgrade'), 'bez_vika+bgrade+oranzova'); assert.equal(I.conditionOf('halfbox blbej label'), 'bez_vika'); assert.equal(I.conditionOf('full'), 'nove'); assert.equal(I.yesNo({ v: 'mám' }), 1); assert.equal(I.yesNo({ v: 'nemam' }), 0);
   ok('import: velikosti, data bez roku, měny, halfbox, mám/nemam');
 
   const db = new Db(':memory:'); S._seed(db);
@@ -219,5 +224,23 @@ const throwsMsg = (fn, re) => assert.throws(fn, (e) => re.test(e.message));
   const it = S.listItems(db, {}).rows[0]; S.sellItem(db, { item_id: it.id, channel_id: 1, price: '100' });
   assert.throws(() => S.undoImport(db, r1.batch), /prodan/);
   ok('vrácení importu zpět, a ne když už je kus z importu prodaný');
+  // ---- running costs ----
+  {
+    const d2 = new Db(':memory:'); S._seed(d2);
+    S.saveExpense(d2, { date: '2026-12-01', category: 'Krabice', description: '50 krabic', amount: '1 250' });
+    S.saveExpense(d2, { date: '2026-12-05', category: 'Toner a tisk', amount: '20', currency: 'EUR', fx_rate: '24,5' });
+    assert.throws(() => S.saveExpense(d2, { date: '2026-12-05', category: 'Krabice', amount: '' }), /Částka/);
+    assert.throws(() => S.saveExpense(d2, { date: '2026-12-05', category: 'Toner a tisk', amount: '5', currency: 'EUR' }), /kurz/);
+    const E = S.listExpenses(d2, { from: '2026-12-01', to: '2026-12-31' }); assert.equal(E.total, 125000 + 49000); assert.equal(E.byCategory[0].label, 'Krabice');
+    assert.ok(S.expenseCategories(d2).includes('Lepicí pásky'));
+    const it2 = S.addItems(d2, { sku: 'X1', name: 'Test bota', size: '42', purchase_price: '1000', condition: 'nove' })[0];
+    S.sellItem(d2, { item_id: it2, channel_id: 1, date: '2026-12-10', price: '3000' });
+    const D2 = S.dashboard(d2, { from: '2026-12-01', to: '2026-12-31' }); assert.equal(D2.expenses.total, 174000); assert.equal(D2.totals.profit - D2.expenses.total, 200000 - 174000);
+    S.deleteExpense(d2, E.rows[0].id); assert.equal(S.listExpenses(d2, {}).rows.length, 1);
+    ok('náklady: Kč i €, kategorie, součty, zisk po nákladech v přehledu');
+  }
+  // ---- colours of rows ----
+  { const X = require('../lib/xlsx'); assert.equal(X.colorName('#FF0000'), 'red'); assert.equal(X.colorName('#FFC000'), 'orange'); assert.equal(X.colorName('#A9D18E'), 'green'); assert.equal(X.colorName('#FFFFFF'), null);
+    ok('barvy řádků: červená, oranžová, zelená, bílá se ignoruje'); }
   console.log(`\nVšechny testy importu prošly`);
 })().catch(e => { console.error(e); process.exit(1); });

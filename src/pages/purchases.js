@@ -8,7 +8,7 @@ const lineRow = (l = {}) => `<div class="ln" style="${GRID}">
   <input type="text" data-l="sku" list="dl-products" placeholder="SKU" value="${esc(l.sku || '')}"><input type="text" data-l="name" placeholder="Název (u nového SKU)" value="${esc(l.name || '')}">
   <input type="text" data-l="brand" list="dl-brands" placeholder="Značka" value="${esc(l.brand || '')}"><input type="text" data-l="size" list="dl-sizes" placeholder="Velikost" value="${esc(l.size || '')}">
   <input type="number" data-l="qty" min="1" value="${esc(l.qty || 1)}"><input type="text" data-l="unit_price" inputmode="decimal" placeholder="Kč/ks" value="${esc(l.unit_price || '')}">
-  <select data-l="condition">${mapOpts(C.CONDITIONS, l.condition || 'nove')}</select><button class="x" data-x title="Odebrat">×</button></div>`;
+  ${window.U.condPicker(l.condition || 'nove', 'data-l="condition"', true)}<button class="x" data-x title="Odebrat">×</button></div>`;
 
 function newDialog(done) {
   let att = null;
@@ -55,7 +55,7 @@ async function detailDialog(id, done) {
       <label class="f wide">Poznámka<input type="text" name="note" value="${esc(pu.note || '')}"></label></div>
     <h3 class="sec">Kusy</h3>
     <div class="tablewrap"><table class="t"><thead><tr><th>Produkt</th><th>Vel.</th><th>Stav zboží</th><th>Status</th><th>Sklad teď</th><th class="n">Cena</th></tr></thead><tbody>
-      ${pu.items.map(i => `<tr class="click" data-item="${i.id}"><td>${prodCell(i)}</td><td><b>${esc(i.size)}</b></td><td>${esc(C.CONDITIONS[i.condition])}</td><td>${statusPill(i.status)}</td><td>${esc(i.warehouse_name)}</td><td class="n">${kc(i.purchase_price)}</td></tr>`).join('')}
+      ${pu.items.map(i => `<tr class="click" data-item="${i.id}"><td>${prodCell(i)}</td><td><b>${esc(i.size)}</b></td><td class="small">${esc(C.condLabel(i.condition))}</td><td>${statusPill(i.status)}</td><td>${esc(i.warehouse_name)}</td><td class="n">${kc(i.purchase_price)}</td></tr>`).join('')}
     </tbody></table></div>
     <div class="foot"><button class="btn danger ghost" data-del>${ic('trash')}Smazat nákup</button><span class="sp"></span><button class="btn" data-close>Zavřít</button><button class="btn primary" data-save>Uložit</button></div>`,
   (root, close) => {

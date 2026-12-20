@@ -1,25 +1,26 @@
-# SneakerStock&Management
+# Milda Stock Manager
 
 Desktopová aplikace pro Windows na sklad, nákupy, prodeje a vratky sneakers a streetwearu.
 
-**Verze 1.1** obsahuje:
+**Verze 1.3** obsahuje:
 - **Sklady:** hlavní, vlastní a externí, s provizí nebo pevnou částkou pro vlastníka, archivací a historií přesunů.
-- **Sklad zboží:** filtry, hledání a hromadné akce (přesun, status, smazání). Produkty mají fotky.
+- **Sklad zboží:** filtry, hledání a hromadné akce (přesun, status, smazání). Stav zboží jde kombinovat (Krabice bez víka, B-grade, Oranžová krabice). Produkty mají fotky, které aplikace umí sama dohledat na StockX podle SKU.
 - **Nákupy:** nákup rovnou vytvoří kusy ve vybraném skladu a můžeš k němu přiložit doklad.
+- **Náklady:** krabice, pásky, papír, toner, poštovné a další výdaje s kategoriemi a doklady. Přehled ukazuje i zisk po nákladech.
 - **Prodeje:** zisk a marže v Kč, prodeje v EUR s kurzem ČNB, prodeje mimo sklad a přehled vyplacení vlastníkům.
 - **Vratky:** průběh vratky po krocích a kontrola zboží. Kus se sám vrátí do skladu, nebo se odepíše. Zisk se přepočítá a jsou k tomu i statistiky vratek.
 - **Přehled, log aktivit a zálohy:** ruční zálohy a automatická záloha jednou denně.
-- **Import z Excelu, CSV a Google Sheets:** inventář i historické prodeje, rozpoznání sloupců, € a Kč z formátu buňky, kurzy ČNB, dohledání nákupních cen z druhé tabulky, náhled chyb a duplicit a vrácení importu zpět.
+- **Import z Excelu, CSV a Google Sheets:** inventář i historické prodeje, rozpoznání sloupců, € a Kč z formátu buňky, kurzy ČNB, dohledání nákupních cen z druhé tabulky, barvy řádků (zelená = vyplaceno, červená = nezaplaceno, oranžová = vratka), náhled chyb a duplicit a vrácení importu zpět.
 - **Automatické aktualizace** přes GitHub Releases.
 
 Připravujeme: export do Excelu a Google Sheets, statistiky po letech, inzeráty a cross-listing na platformy a katalog pro zákazníky.
 
-Data jsou jen v počítači, v souboru `%APPDATA%\SneakerStock Management\data.db`. Při aktualizaci ani při odinstalaci se nemažou.
+Data jsou jen v počítači, v souboru `%APPDATA%\SneakerStock Management\data.db` (složka má původní název, aby se při přejmenování aplikace nic neztratilo). Při aktualizaci ani při odinstalaci se nemažou.
 
 ## Jednorázové nastavení GitHubu
 1. V GitHub Desktop: *File → Add local repository* → složka `~/Downloads/sneakerstock-management` → *Publish repository*.
 2. **Odškrtni „Keep this code private“.** Automatické aktualizace stahují instalačku z Releases a u soukromého repozitáře by se k ní aplikace nedostala. V kódu nejsou žádná hesla ani klíče.
-3. Na GitHubu v záložce **Actions** se sestavení spustí samo. Za 5–10 minut je v **Releases** soubor `SneakerStock-Management-Setup-<verze>.exe`.
+3. Na GitHubu v záložce **Actions** se sestavení spustí samo. Za 5–10 minut je v **Releases** soubor `Milda-Stock-Manager-Setup-<verze>.exe`.
 
 ## Instalace u kamaráda (jen poprvé)
 Pošli mu odkaz na `.exe` z Releases. Po dvojkliku se aplikace sama nainstaluje, vytvoří zástupce na ploše a spustí se. Windows může ukázat „Systém Windows ochránil váš počítač“. Stačí kliknout na **Další informace → Přesto spustit**.

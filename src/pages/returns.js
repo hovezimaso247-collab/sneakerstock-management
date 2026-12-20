@@ -1,7 +1,7 @@
 // Vratky: list with filters, return detail with its steps, goods check, photos and return statistics.
 (function () {
 'use strict';
-const { C, api, $, $$, esc, kc, num, pct, ic, toast, call, sys, modal, confirmBox, formData, onSave, refs, loadRefs, opts, whOptions, chOptions, mapOpts, listOpts, prodCell, retPill, moneyIn, periodControl, wirePeriod, rangeOf, onType, signKc } = window.U;
+const { kc0, signKc0, C, api, $, $$, esc, kc, num, pct, ic, toast, call, sys, modal, confirmBox, formData, onSave, refs, loadRefs, opts, whOptions, chOptions, mapOpts, listOpts, prodCell, retPill, moneyIn, periodControl, wirePeriod, rangeOf, onType, signKc } = window.U;
 
 const moneyRow = (r = {}, cur = 'CZK') => `
   <label class="f">Vráceno zákazníkovi (${cur})<input type="text" name="refund" inputmode="decimal" value="${esc(moneyIn(r.refund || null))}"></label>
@@ -77,9 +77,8 @@ async function retDialog(id, done) {
       ${moneyRow(r, r.currency)}
     </div>
     <h3 class="sec">Kontrola zboží</h3>
-    ${r.applied ? `<p><span class="pill ${r.goods_state === 'unsellable' ? 'bad' : 'ok'}">${esc(C.GOODS[r.goods_state])}</span> ${r.item_id ? (r.goods_state === 'unsellable' ? 'Kus je odepsaný.' : `Kus je zpět ve skladu ${esc(r.warehouse_name || '')} se statusem Skladem${r.goods_state === 'damaged' ? ` jako ${esc(C.CONDITIONS[r.item?.condition] || '')}` : ''}.`) : ''}</p>`
+    ${r.applied ? `<p><span class="pill ${r.goods_state === 'unsellable' ? 'bad' : 'ok'}">${esc(C.GOODS[r.goods_state])}</span> ${r.item_id ? (r.goods_state === 'unsellable' ? 'Kus je odepsaný.' : `Kus je zpět ve skladu ${esc(r.warehouse_name || '')} se statusem Skladem${r.goods_state === 'damaged' ? ` jako ${esc(C.condLabel(r.item?.condition))}` : ''}.`) : ''}</p>`
       : `<div class="form three"><label class="f">Stav zboží po kontrole<select name="goods_state">${mapOpts(C.GOODS, r.goods_state, 'Zatím nezkontrolováno')}</select></label>
-        <label class="f" data-cond style="${r.goods_state === 'damaged' ? '' : 'display:none'}">Nový stav zboží<select name="new_condition">${mapOpts({ pouzite: C.CONDITIONS.pouzite, poskozena: C.CONDITIONS.poskozena, nove_bez: C.CONDITIONS.nove_bez }, r.new_condition || 'pouzite')}</select></label>
         <label class="f">Vrátit do skladu<select name="warehouse_id">${whOptions(r.warehouse_id)}</select></label></div>
         <p class="small muted">${r.item_id ? 'Po výběru stavu a kliknutí na <b>Zkontrolováno</b> se kus sám vrátí do skladu (nebo odepíše, když je neprodejný).' : 'Prodej nebyl ze skladu aplikace, takže se sklad nemění, jen se přepočítá zisk.'}</p>`}
     <div class="preview" data-impact></div>
@@ -94,7 +93,7 @@ async function retDialog(id, done) {
     const wire = () => {
       const h = html(); wrap.innerHTML = h.html;
       wireImpact(wrap, h.sale, $('[data-impact]', wrap));
-      const gs = $('[name=goods_state]', wrap); if (gs) gs.onchange = () => { $('[data-cond]', wrap).style.display = gs.value === 'damaged' ? '' : 'none'; };
+      
       $('[data-close]', wrap).onclick = () => { close(); done && done(); };
       $('[data-sale]', wrap).onclick = () => { close(); window.Dialogs.sale(r.sale_id, done); };
       const sell = $('[data-sell]', wrap); if (sell) sell.onclick = () => { close(); window.Dialogs.sell(r.item_id, done); };
@@ -132,9 +131,9 @@ async function render(m, st, extra, alive) {
     <div class="kpis">
       <div class="kpi"><span>Otevřené vratky</span><b>${num(S.open)}</b></div>
       <div class="kpi lead"><span>Míra vratek</span><b>${pct(S.rate)}</b><em>${num(S.returns)} z ${num(S.sales)} prodejů v období</em></div>
-      <div class="kpi"><span>Vráceno zákazníkům</span><b>${kc(S.refunds)}</b></div>
-      <div class="kpi"><span>Náklady vratek</span><b>${kc(S.costs)}</b><em>doprava, poplatky, jiné</em></div>
-      <div class="kpi"><span>Dopad na zisk</span><b>${signKc(S.impact)}</b><em>${S.writeOffs ? `z toho odepsáno ${kc(S.writeOffs)}` : 'včetně odpisů'}</em></div>
+      <div class="kpi"><span>Vráceno zákazníkům</span><b>${kc0(S.refunds)}</b></div>
+      <div class="kpi"><span>Náklady vratek</span><b>${kc0(S.costs)}</b><em>doprava, poplatky, jiné</em></div>
+      <div class="kpi"><span>Dopad na zisk</span><b>${signKc0(S.impact)}</b><em>${S.writeOffs ? `z toho odepsáno ${kc(S.writeOffs)}` : 'včetně odpisů'}</em></div>
     </div>
     <div class="toolbar">${periodControl(st, 'ret')}
       <select id="f-status">${opts([['otevrene', 'Otevřené'], ...Object.entries(C.RETURN_STATUSES)], st.status, 'Všechny stavy')}</select>

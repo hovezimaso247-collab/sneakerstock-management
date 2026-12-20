@@ -12,6 +12,7 @@ const num = (n) => n == null || isNaN(n) ? '–' : nf.format(n);
 const pct = (n, d = 1) => n == null || isNaN(n) ? '–' : nf.format(Math.round(n * 10 ** d) / 10 ** d) + ' %';
 const kc = (h, cur) => C.fmtMoney(h, cur || 'CZK');
 const kc0 = (h) => C.fmtMoney(h == null ? h : Math.round(h / 100) * 100, 'CZK', { dec: 0 });
+const signKc0 = (h) => h == null ? '–' : `<span class="${h > 0 ? 'up' : h < 0 ? 'down' : ''}">${kc0(h)}</span>`;
 const signKc = (h) => h == null ? '–' : `<span class="${h > 0 ? 'up' : h < 0 ? 'down' : ''}">${kc(h)}</span>`;
 
 const ICON = {
@@ -32,6 +33,7 @@ const ICON = {
   img: '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="M21 16l-5-5-9 9"/>',
   clip: '<path d="M21 11l-8.5 8.5a5 5 0 0 1-7-7L14 4a3.5 3.5 0 0 1 5 5l-8.5 8.5a2 2 0 0 1-3-3L15 7"/>',
   sync: '<path d="M20 11a8 8 0 0 0-14.3-4.9L4 8M4 4v4h4M4 13a8 8 0 0 0 14.3 4.9L20 16M20 20v-4h-4"/>',
+  receipt: '<path d="M6 3h12v18l-3-2-3 2-3-2-3 2z"/><path d="M9 8h6M9 12h6"/>',
   check: '<path d="M4 12l5 5L20 6"/>', edit: '<path d="M4 20h4L19 9l-4-4L4 16z"/>',
 };
 const ic = (n) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${ICON[n] || ''}</svg>`;
@@ -95,6 +97,20 @@ const whPill = (w) => w.kind === 'main' ? '<span class="pill main">Hlavní</span
 const thumb = (file) => file ? `<div class="thumb" style="background-image:url('${api.imgUrl(file)}')"></div>` : `<div class="thumb none">${ic('img')}</div>`;
 const prodCell = (r, extra = '') => `<div class="prodcell">${thumb(r.image)}<div class="pname"><b>${esc(r.name)}</b><span>${esc(r.sku || '')}</span>${extra}</div></div>`;
 const moneyIn = (h) => C.moneyInput(h);
+// condition of goods: tick any marks; none ticked = new with box. attr = 'name="condition"' or 'data-l="condition"'
+function condPicker(value, attr = 'name="condition"', compact = false) {
+  const flags = C.condFlags(value);
+  return `<div class="condpick${compact ? ' compact' : ''}" data-condpick><input type="hidden" ${attr} value="${esc(C.normCondition(value))}">
+    ${Object.entries(C.COND_FLAGS).map(([k, l]) => `<label class="check" title="${esc(l)}"><input type="checkbox" data-condflag="${k}" ${flags.includes(k) ? 'checked' : ''}> ${esc(compact ? { bez_vika: 'bez víka', bgrade: 'B-grade', oranzova: 'oranž.' }[k] : l)}</label>`).join('')}
+    ${compact ? '' : `<span class="small muted" data-condnone style="${flags.length ? 'display:none' : ''}">= Nové s krabicí</span>`}</div>`;
+}
+document.addEventListener('change', (e) => {
+  const cb = e.target.closest && e.target.closest('[data-condflag]'); if (!cb) return;
+  const box = cb.closest('[data-condpick]'); const flags = $$('[data-condflag]', box).filter(x => x.checked).map(x => x.dataset.condflag);
+  const h = box.querySelector('input[type=hidden]'); h.value = C.normCondition(flags); h.dispatchEvent(new Event('input', { bubbles: true }));
+  const none = box.querySelector('[data-condnone]'); if (none) none.style.display = flags.length ? 'none' : '';
+});
+const condOptions = (sel, empty) => opts([['nove', 'Nové s krabicí (bez vad)'], ...Object.entries(C.COND_FLAGS)], sel, empty);
 
 // ---------- periods ----------
 const PERIODS = [['month', 'Tento měsíc'], ['lastmonth', 'Minulý měsíc'], ['30d', 'Posledních 30 dní'], ['year', 'Letos'], ['lastyear', 'Loni'], ['all', 'Vše'], ['custom', 'Vlastní']];
@@ -124,8 +140,8 @@ const rangeOf = (st) => { const [from, to] = periodRange(st.period, st); return 
 // debounced input for search boxes
 function onType(el, fn, ms = 250) { let t; el.oninput = () => { clearTimeout(t); t = setTimeout(() => fn(el.value), ms); }; }
 
-window.U = { C, api, $, $$, esc, num, pct, kc, kc0, signKc, ic, toast, call, sys, quiet, modal, confirmBox, formData, onSave, refs, loadRefs, mainWh, whName,
-  opts, whOptions, chOptions, mapOpts, listOpts, datalists, statusPill, retPill, whPill, thumb, prodCell, moneyIn, PERIODS, periodRange, periodControl, wirePeriod, rangeOf, onType };
+window.U = { C, api, $, $$, esc, num, pct, kc, kc0, signKc, signKc0, ic, toast, call, sys, quiet, modal, confirmBox, formData, onSave, refs, loadRefs, mainWh, whName,
+  opts, whOptions, chOptions, mapOpts, listOpts, datalists, condPicker, condOptions, statusPill, retPill, whPill, thumb, prodCell, moneyIn, PERIODS, periodRange, periodControl, wirePeriod, rangeOf, onType };
 window.Pages = {};
 window.Dialogs = {};
 })();

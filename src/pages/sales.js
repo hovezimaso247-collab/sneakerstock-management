@@ -1,7 +1,7 @@
 // Prodeje: list with profit and margin, selling a piece, sales outside the stock, owner payouts.
 (function () {
 'use strict';
-const { C, api, $, $$, esc, kc, num, pct, ic, toast, call, modal, confirmBox, formData, onSave, refs, loadRefs, opts, whOptions, chOptions, mapOpts, listOpts, datalists, prodCell, retPill, moneyIn, periodControl, wirePeriod, rangeOf, onType, signKc } = window.U;
+const { kc0, signKc0, C, api, $, $$, esc, kc, num, pct, ic, toast, call, modal, confirmBox, formData, onSave, refs, loadRefs, opts, whOptions, chOptions, mapOpts, listOpts, datalists, prodCell, retPill, moneyIn, periodControl, wirePeriod, rangeOf, onType, signKc } = window.U;
 
 // ---------- money form shared by "sell" and "sale detail" ----------
 const moneyFields = (s = {}) => `
@@ -43,7 +43,7 @@ function wireMoney(root, base, preview) {
 async function sellDialog(itemId, done) {
   const it = await call('getItem', itemId);
   const wh = refs.allWarehouses.find(w => w.id === it.warehouse_id) || {};
-  modal(`<h2>Prodat</h2><div class="row" style="margin-bottom:14px">${prodCell(it, `<span style="font-family:inherit">vel. <b style="display:inline;color:var(--text)">${esc(it.size)}</b> · ${esc(C.CONDITIONS[it.condition])} · ${esc(it.warehouse_name)}</span>`)}</div>
+  modal(`<h2>Prodat</h2><div class="row" style="margin-bottom:14px">${prodCell(it, `<span style="font-family:inherit">vel. <b style="display:inline;color:var(--text)">${esc(it.size)}</b> · ${esc(C.condLabel(it.condition))} · ${esc(it.warehouse_name)}</span>`)}</div>
     <div class="form three">${moneyFields({})}<label class="f wide">Poznámka<input type="text" name="note"></label>
       <label class="check wide"><input type="checkbox" name="received"> Peníze už jsou přijaté</label></div>
     <div class="preview" data-preview></div>
@@ -61,7 +61,7 @@ function manualDialog(done) {
   modal(`<h2>Prodej mimo sklad</h2><p class="muted" style="margin-top:-6px">Pro zboží, které v aplikaci nemáš (např. prodej z ruky). Sklad se nemění, prodej se jen započítá do tržeb a zisku.</p>${datalists()}
     <div class="form three">
       <label class="f">Název <b>*</b><input type="text" name="name" autofocus></label><label class="f">SKU<input type="text" name="sku"></label><label class="f">Značka<input type="text" name="brand" list="dl-brands"></label>
-      <label class="f">Velikost<input type="text" name="size" list="dl-sizes"></label><label class="f">Stav zboží<select name="condition">${mapOpts(C.CONDITIONS, 'nove', '–')}</select></label>
+      <label class="f">Velikost<input type="text" name="size" list="dl-sizes"></label><label class="f">Stav zboží<span>${window.U.condPicker('nove')}</span></label>
       <label class="f">Nákupní cena (Kč)<input type="text" name="purchase_price" placeholder="když nevíš, nech prázdné"></label>
       ${moneyFields({ ship_status: 'doruceno' })}<label class="f wide">Poznámka<input type="text" name="note"></label>
       <label class="check wide"><input type="checkbox" name="received" checked> Peníze už jsou přijaté</label></div>
@@ -119,12 +119,12 @@ async function render(m, st, extra, alive) {
     <div class="top"><div><h1>Prodeje</h1><p>${num(t.count)} prodejů${t.returned ? ` · ${num(t.returned)} vrácených` : ''}</p></div><span class="sp"></span>
       <button class="btn" id="manual">${ic('plus')}Prodej mimo sklad</button><button class="btn primary" id="tostock">${ic('box')}Prodat ze skladu</button></div>
     <div class="kpis">
-      <div class="kpi"><span>Tržby</span><b>${kc(t.revenue)}</b><em>po odečtení vrácených částek</em></div>
-      <div class="kpi lead"><span>Čistý zisk</span><b>${kc(t.profit)}</b><em>${t.noPurchase ? `${num(t.noPurchase)} prodejů bez nákupní ceny se nepočítá` : 'po poplatcích, dopravě a vratkách'}</em></div>
+      <div class="kpi"><span>Tržby</span><b>${kc0(t.revenue)}</b><em>po odečtení vrácených částek</em></div>
+      <div class="kpi lead"><span>Čistý zisk</span><b>${kc0(t.profit)}</b><em>${t.noPurchase ? `${num(t.noPurchase)} prodejů bez nákupní ceny se nepočítá` : 'po poplatcích, dopravě a vratkách'}</em></div>
       <div class="kpi"><span>Marže</span><b>${pct(t.margin)}</b><em>zisk / tržby</em></div>
-      <div class="kpi"><span>Poplatky a doprava</span><b>${kc(t.fees)}</b></div>
-      <div class="kpi"><span>Čeká na peníze</span><b>${kc(t.receivedDue)}</b><em>${t.receivedDueCount ? `${num(t.receivedDueCount)} prodejů ještě nezaplaceno` : 'vše přijato'}</em></div>
-      <div class="kpi"><span>K vyplacení vlastníkům</span><b>${kc(U2.totals.payoutDue)}</b><em>${owe.size ? [...owe].map(([k, v]) => `${esc(k)}: ${kc(v)}`).join(' · ') : 'vše vyplaceno'}</em></div>
+      <div class="kpi"><span>Poplatky a doprava</span><b>${kc0(t.fees)}</b></div>
+      <div class="kpi"><span>Čeká na peníze</span><b>${kc0(t.receivedDue)}</b><em>${t.receivedDueCount ? `${num(t.receivedDueCount)} prodejů ještě nezaplaceno` : 'vše přijato'}</em></div>
+      <div class="kpi"><span>K vyplacení vlastníkům</span><b>${kc0(U2.totals.payoutDue)}</b><em>${owe.size ? [...owe].map(([k, v]) => `${esc(k)}: ${kc(v)}`).join(' · ') : 'vše vyplaceno'}</em></div>
     </div>
     <div class="toolbar">${periodControl(st, 'sales')}
       <select id="f-wh">${whOptions(st.wh, 'Všechny sklady', { all: true })}</select><select id="f-ch">${chOptions(st.ch, 'Všechny kanály')}</select>
