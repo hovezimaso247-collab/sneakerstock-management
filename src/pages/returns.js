@@ -84,7 +84,7 @@ async function retDialog(id, done) {
         <label class="f">Vrátit do skladu<select name="warehouse_id">${whOptions(r.warehouse_id)}</select></label></div>
         <p class="small muted">${r.item_id ? 'Po výběru stavu a kliknutí na <b>Zkontrolováno</b> se kus sám vrátí do skladu (nebo odepíše, když je neprodejný).' : 'Prodej nebyl ze skladu aplikace, takže se sklad nemění, jen se přepočítá zisk.'}</p>`}
     <div class="preview" data-impact></div>
-    <h3 class="sec">Fotky</h3><div class="photos" data-photos>${r.photos.map(ph => `<div class="photo" style="background-image:url('${api.imgUrl(ph.file)}')"><button data-rmph="${ph.id}">×</button></div>`).join('')}<div class="photo add" data-addph>${ic('plus')}<br>Přidat fotky</div></div>
+    <h3 class="sec">Fotky</h3><div class="photos" data-photos>${r.photos.map(ph => `<div class="photo" data-view="${api.imgUrl(ph.file)}" style="background-image:url('${api.imgUrl(ph.file)}')"><button data-rmph="${ph.id}">×</button></div>`).join('')}<div class="photo add" data-addph>${ic('plus')}<br>Přidat fotky</div></div>
     <label class="f" style="margin-top:12px">Poznámka<textarea name="note">${esc(r.note || '')}</textarea></label>
     <div class="foot"><button class="btn danger ghost" data-del ${r.applied ? 'disabled' : ''}>${ic('trash')}Smazat vratku</button>
       ${r.applied && r.goods_state !== 'unsellable' && r.item_id && r.item && r.item.status === 'skladem' ? `<button class="btn ghost" data-sell>${ic('coin')}Prodat znovu</button>` : ''}<span class="sp"></span>

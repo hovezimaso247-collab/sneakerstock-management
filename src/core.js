@@ -121,6 +121,11 @@ const paidToField = (o = {}) => `<label class="f">Kam šly peníze<input type="t
 const trackingFields = (o = {}) => `<label class="f">Sledovací číslo zásilky<div class="row" style="flex-wrap:nowrap"><input type="text" name="tracking_no" value="${esc(o.tracking_no || '')}" placeholder="např. Z1234567890"><button type="button" class="btn sm" data-track title="Otevřít sledování u dopravce">${ic('link')}Sledovat</button></div></label>
   <label class="f">Dopravce<select name="carrier">${opts(Object.entries(C.CARRIERS), o.carrier || 'auto')}</select></label>`;
 const trackLink = (no, carrier) => { const u = C.trackingUrl(no, carrier); return u ? `<a href="#" class="trk" data-trackurl="${esc(u)}" title="Sledovat zásilku ${esc(no)}">${ic('link')}${esc(no)}</a>` : ''; };
+// click on a photo (not on its buttons) shows it big
+document.addEventListener('click', (e) => {
+  const ph = e.target.closest && e.target.closest('.photo[data-view]'); if (!ph || e.target.closest('button')) return;
+  modal(`<div class="lightbox"><img src="${ph.dataset.view}" alt=""></div><div class="foot"><span class="sp"></span><button class="btn" data-close>Zavřít</button></div>`, (root, close) => { $('[data-close]', root).onclick = close; $('.lightbox', root).onclick = close; }, { wide: true });
+});
 document.addEventListener('click', (e) => {
   const l = e.target.closest && e.target.closest('[data-trackurl]'); if (l) { e.preventDefault(); e.stopPropagation(); api.sys('open', l.dataset.trackurl); return; }
   const b = e.target.closest && e.target.closest('[data-track]'); if (!b) return;

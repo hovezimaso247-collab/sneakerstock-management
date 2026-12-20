@@ -379,6 +379,9 @@ function registerIpc() {
   ipcMain.handle('sys:removeProductImage', (_, imageId) => { const r = svc.removeProductImage(db, imageId); if (r) removeFile(imgDir(), r.file); return r && r.product; });
   ipcMain.handle('sys:addReturnPhotos', async (_, returnId) => { let r = null; for (const f of await pickImages()) r = svc.addReturnPhoto(db, returnId, storeImage(f)); return r; });
   ipcMain.handle('sys:removeReturnPhoto', (_, photoId) => { const r = svc.removeReturnPhoto(db, photoId); if (r) removeFile(imgDir(), r.file); return r && r.ret; });
+  ipcMain.handle('sys:addSalePhotos', async (_, saleId) => { let r = null; for (const f of await pickImages()) r = svc.addSalePhoto(db, saleId, storeImage(f)); return r; });
+  ipcMain.handle('sys:removeSalePhoto', (_, photoId) => { const r = svc.removeSalePhoto(db, photoId); if (r) removeFile(imgDir(), r.file); return r && r.sale; });
+  ipcMain.handle('sys:deleteSales', (_, list, opts) => { const r = svc.deleteSales(db, list, opts || {}); for (const f of r.files) removeFile(imgDir(), f); return r.count; });
   ipcMain.handle('sys:deleteReturn', (_, id) => { const r = svc.deleteReturn(db, id); for (const p of r.photos) removeFile(imgDir(), p.file); return true; });
 
   // purchase receipts

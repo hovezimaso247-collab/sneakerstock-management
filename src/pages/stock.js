@@ -246,7 +246,7 @@ async function itemDialog(id, done) {
 // ---------- product (name, SKU, photos) ----------
 async function productDialog(pid, done) {
   let p = await call('getProduct', pid);
-  const photosHtml = () => `${p.images.map((im, i) => `<div class="photo" style="background-image:url('${api.imgUrl(im.file)}')">${i ? `<button class="first" data-first="${im.id}" title="Dát jako hlavní">hlavní</button>` : ''}<button data-rm="${im.id}" title="Odebrat">×</button><button class="flip" data-flip="${im.id}" title="Zrcadlově otočit (špička na druhou stranu)">⇄</button></div>`).join('')}<div class="photo add" data-addimg>${ic('plus')}<br>Přidat fotky</div>`;
+  const photosHtml = () => `${p.images.map((im, i) => `<div class="photo" data-view="${api.imgUrl(im.file)}" style="background-image:url('${api.imgUrl(im.file)}')">${i ? `<button class="first" data-first="${im.id}" title="Dát jako hlavní">hlavní</button>` : ''}<button data-rm="${im.id}" title="Odebrat">×</button><button class="flip" data-flip="${im.id}" title="Zrcadlově otočit (špička na druhou stranu)">⇄</button></div>`).join('')}<div class="photo add" data-addimg>${ic('plus')}<br>Přidat fotky</div>`;
   modal(`<h2>Produkt</h2>${datalists()}<div class="form">
       <label class="f">SKU / style code<input type="text" name="sku" value="${esc(p.sku)}"></label><label class="f">Název<input type="text" name="name" value="${esc(p.name)}"></label>
       <label class="f">Značka<input type="text" name="brand" list="dl-brands" value="${esc(p.brand || '')}"></label><label class="f">Kategorie<input type="text" name="category" list="dl-cats" value="${esc(p.category || '')}"></label>

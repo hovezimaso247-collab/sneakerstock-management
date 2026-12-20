@@ -123,7 +123,6 @@ const throwsMsg = (fn, re) => assert.throws(fn, (e) => re.test(e.message));
   const sr = S.getSale(db, sale.id); assert.equal(sr.fin.returned, true); assert.equal(sr.fin.profit, -(40000 + 10000 + 15000));
   assert.equal(ret.impact, sr.fin.profit - 100000);
   throwsMsg(() => S.updateReturn(db, ret.id, { goods_state: 'unsellable' }), /zpracované/);
-  throwsMsg(() => S.deleteSale(db, sale.id), /vratka/);
   S.updateReturn(db, ret.id, { status: 'vyreseno' }); ok('vratka V pořádku: kus zpět Skladem v cílovém skladu, zisk přepočítaný, nejde vrátit zpět');
   // the returned item can be sold again
   const s5 = S.sellItem(db, { item_id: made[1], channel_id: ig.id, date: '2026-12-20', price: '3800' });
@@ -334,6 +333,28 @@ const throwsMsg = (fn, re) => assert.throws(fn, (e) => re.test(e.message));
     assert.equal(S.listItems(d7, { condition: 'refurb' }).count, 1);
     assert.equal(require('../lib/importer').conditionOf('refurbished, half'), 'bez_vika+refurb');
     ok('obrázky bot se špičkou doprava, stav Refurbished');
+  }
+  // ---- 1.8: sale photos, deleting a sale completely ----
+  {
+    const d8 = new Db(':memory:'); S._seed(d8);
+    const its = S.addItems(d8, { sku: 'D1', name: 'Mazací bota', lines: [{ size: '42', qty: 3, purchase_price: '1000' }] });
+    const s1 = S.sellItem(d8, { item_id: its[0], channel_id: 1, price: '2000' });
+    let g = S.addSalePhoto(d8, s1.id, 'a.jpg'); g = S.addSalePhoto(d8, s1.id, 'b.jpg'); assert.equal(g.photos.length, 2);
+    assert.equal(S.listSales(d8, {}).rows.find(x => x.id === s1.id).photo_count, 2);
+    const rm = S.removeSalePhoto(d8, g.photos[0].id); assert.equal(rm.file, 'a.jpg'); assert.equal(rm.sale.photos.length, 1);
+    // sold by mistake: the piece comes back
+    assert.deepEqual(S.deleteSale(d8, s1.id).files, ['b.jpg']); assert.equal(S.getItem(d8, its[0]).status, 'skladem');
+    // sold with a processed return: everything goes, the returned piece stays in stock
+    const s2 = S.sellItem(d8, { item_id: its[1], channel_id: 1, price: '2000' });
+    const r2 = S.createReturn(d8, { sale_id: s2.id, reason: 'velikost' }); S.addReturnPhoto(d8, r2.id, 'r.jpg');
+    S.updateReturn(d8, r2.id, { status: 'prijato' }); S.updateReturn(d8, r2.id, { goods_state: 'ok', status: 'zkontrolovano' });
+    assert.equal(S.getItem(d8, its[1]).status, 'skladem');
+    assert.deepEqual(S.deleteSale(d8, s2.id).files, ['r.jpg']); assert.equal(S.listReturns(d8, {}).rows.length, 0); assert.equal(S.getItem(d8, its[1]).status, 'skladem');
+    // the piece is gone too
+    const s3 = S.sellItem(d8, { item_id: its[2], channel_id: 1, price: '2000' });
+    assert.equal(S.deleteSales(d8, [s3.id], { removeItem: true }).count, 1); assert.throws(() => S.getItem(d8, its[2]), /neexistuje/);
+    assert.equal(S.listSales(d8, {}).rows.length, 0);
+    ok('fotky u prodeje, úplné smazání prodeje i s vratkou, kus zpět nebo smazat');
   }
   // ---- picture search helpers (StockX, 360°, GOAT) ----
   {

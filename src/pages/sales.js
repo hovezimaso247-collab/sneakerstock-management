@@ -1,7 +1,7 @@
 // Prodeje: list with profit and margin, selling a piece, sales outside the stock, owner payouts.
 (function () {
 'use strict';
-const { paidToField, trackingFields, trackLink, kc0, signKc0, C, api, $, $$, esc, kc, num, pct, ic, toast, call, modal, confirmBox, formData, onSave, refs, loadRefs, opts, whOptions, chOptions, mapOpts, listOpts, datalists, prodCell, retPill, moneyIn, periodControl, wirePeriod, rangeOf, onType, signKc } = window.U;
+const { sys, paidToField, trackingFields, trackLink, kc0, signKc0, C, api, $, $$, esc, kc, num, pct, ic, toast, call, modal, confirmBox, formData, onSave, refs, loadRefs, opts, whOptions, chOptions, mapOpts, listOpts, datalists, prodCell, retPill, moneyIn, periodControl, wirePeriod, rangeOf, onType, signKc } = window.U;
 
 // ---------- money form shared by "sell" and "sale detail" ----------
 const moneyFields = (s = {}) => `
@@ -87,6 +87,8 @@ async function saleDialog(id, done) {
       ${moneyFields(s)}<label class="f wide">Poznámka<input type="text" name="note" value="${esc(s.note || '')}"></label>
       ${paidToField(s)}${trackingFields(s)}<label class="check wide"><input type="checkbox" name="received" ${s.received ? 'checked' : ''}> Peníze od platformy / kupce jsou přijaté</label></div>
     <div class="preview" data-preview></div>
+    <h3 class="sec">Fotky <span class="muted" style="text-transform:none;letter-spacing:0;font-weight:500">např. zabalený balík, štítek, stav páru před odesláním</span></h3>
+    <div class="photos" data-sphotos></div>
     ${f.returned ? `<div class="preview"><div><span>Vratka</span><b>${retPill(ret.status)}</b></div><div><span>Vráceno zákazníkovi</span><b>${kc(f.refund)}</b></div><div><span>Náklady vratky</span><b>${kc(f.returnCosts)}</b></div><div><span>Zisk po vratce</span><b>${signKc(f.profit)}</b></div></div>` : ''}
     <div class="foot"><button class="btn danger ghost" data-del>${ic('trash')}Smazat prodej</button>
       ${s.wh_kind === 'external' && f.payout > 0 ? `<button class="btn ghost" data-paid>${s.payout_paid ? 'Zrušit vyplacení' : `${ic('check')}Vyplaceno vlastníkovi`}</button>` : ''}
@@ -96,13 +98,34 @@ async function saleDialog(id, done) {
     wireMoney(root, (d) => { const p = app ? s.purchase_price : C.parseMoney(d.purchase_price); return { purchase_price: p == null || isNaN(p) ? null : p, wh_kind: s.wh_kind, settle: s.settle, commission_pct: s.commission_pct, fees_by: s.fees_by }; }, $('[data-preview]', root));
     $('[data-close]', root).onclick = close;
     onSave($('[data-save]', root), async () => { await call('updateSale', id, formData(root)); toast('Uloženo'); close(); await loadRefs(); done && done(); });
-    $('[data-del]', root).onclick = async () => {
-      if (await confirmBox('Smazat prodej?', s.item_id ? 'Prodej zmizí a kus se vrátí do skladu se statusem Skladem.' : 'Prodej zmizí z přehledů.', { ok: 'Smazat', danger: true })) { await call('deleteSale', id); close(); toast('Smazáno'); await loadRefs(); done && done(); }
-    };
+    let cur = s;
+    const photos = () => { const box = $('[data-sphotos]', root);
+      box.innerHTML = `${cur.photos.map(ph => `<div class="photo" data-view="${api.imgUrl(ph.file)}" style="background-image:url('${api.imgUrl(ph.file)}')"><button data-rmsp="${ph.id}" title="Odebrat">×</button></div>`).join('')}<div class="photo add" data-addsp>${ic('plus')}<br>Přidat fotky</div>`;
+      $('[data-addsp]', box).onclick = async () => { const x = await sys('addSalePhotos', id).catch(() => null); if (x) { cur = x; photos(); } };
+      $$('[data-rmsp]', box).forEach(b => b.onclick = async () => { const x = await sys('removeSalePhoto', +b.dataset.rmsp).catch(() => null); if (x) { cur = x; photos(); } }); };
+    photos();
+    $('[data-del]', root).onclick = () => deleteDialog([s], () => { close(); done && done(); });
     const paid = $('[data-paid]', root); if (paid) paid.onclick = async () => { await call('setPayoutPaid', [id], !s.payout_paid); close(); toast(s.payout_paid ? 'Vyplacení zrušeno' : 'Označeno jako vyplacené'); done && done(); };
     const nr = $('[data-newret]', root); if (nr) nr.onclick = () => { close(); window.Dialogs.newReturn(id, done); };
     const or = $('[data-ret]', root); if (or) or.onclick = () => { close(); window.Dialogs.ret(+or.dataset.ret, done); };
   }, { wide: true });
+}
+
+// ---------- deleting sales completely ----------
+function deleteDialog(rows, done) {
+  const n = rows.length; const withItem = rows.filter(r => r.item_id).length; const withRet = rows.filter(r => r.return_id || (r.returns && r.returns.length)).length;
+  modal(`<h2>Smazat ${n === 1 ? 'prodej' : `${n} prodejů`}?</h2>
+    <p>${n === 1 ? 'Prodej' : 'Prodeje'} úplně zmizí ze všech přehledů a statistik, i s fotkami${withRet ? ` a ${withRet === 1 && n === 1 ? 'vratkou' : 'vratkami'}` : ''}. Tohle už nejde vrátit.</p>
+    ${withItem ? `<div class="form"><label class="check wide"><input type="radio" name="item" value="back" checked> Kus vrátit do skladu se statusem Skladem <span class="muted small">(prodej byl zadaný omylem)</span></label>
+      <label class="check wide"><input type="radio" name="item" value="remove"> Smazat i kus ze skladu <span class="muted small">(pár už fyzicky nemám)</span></label></div>
+      ${withRet ? '<p class="small muted">Kus, který se už vratkou vrátil do skladu, zůstane ve skladu tak, jak je.</p>' : ''}` : ''}
+    <div class="foot"><span class="sp"></span><button class="btn" data-close>Zrušit</button><button class="btn danger" data-yes>${ic('trash')}Smazat</button></div>`, (root, close) => {
+    $('[data-close]', root).onclick = close;
+    $('[data-yes]', root).onclick = async () => {
+      const r = $('[name=item]:checked', root);
+      try { const c = await sys('deleteSales', rows.map(x => x.id), { removeItem: !!r && r.value === 'remove' }); toast(c === 1 ? 'Prodej smazán' : `Smazáno ${c} prodejů`); close(); await loadRefs(); done(); } catch (_) {}
+    };
+  });
 }
 
 // ---------- bulk: where the money went ----------
@@ -145,9 +168,9 @@ async function render(m, st, extra, alive) {
       <label class="check"><input type="checkbox" id="f-ret" ${st.returned ? 'checked' : ''}> Jen vrácené</label><label class="check"><input type="checkbox" id="f-unpaid" ${st.unpaid ? 'checked' : ''}> Jen nevyplacené vlastníkům</label><label class="check"><input type="checkbox" id="f-unrec" ${st.unreceived ? 'checked' : ''}> Jen nepřijaté peníze</label>
       <input type="search" id="f-q" placeholder="Název, SKU, objednávka…" value="${esc(st.q || '')}">
       ${st.unpaid && L.rows.length ? `<button class="btn sm" id="payall">${ic('check')}Označit zobrazené jako vyplacené</button>` : ''}</div>
-    ${st.sel.size ? `<div class="selbar">Vybráno ${st.sel.size} prodejů · ${kc(L.rows.filter(x => st.sel.has(x.id)).reduce((a, x) => a + x.fin.revenue, 0))}<span class="sp"></span><button class="btn sm" data-sbulk="paidto">Kam šly peníze…</button><button class="btn sm" data-sbulk="clear">Zrušit výběr</button></div>` : ''}
+    ${st.sel.size ? `<div class="selbar">Vybráno ${st.sel.size} prodejů · ${kc(L.rows.filter(x => st.sel.has(x.id)).reduce((a, x) => a + x.fin.revenue, 0))}<span class="sp"></span><button class="btn sm" data-sbulk="paidto">Kam šly peníze…</button><button class="btn sm" data-sbulk="delete">${ic('trash')}Smazat</button><button class="btn sm" data-sbulk="clear">Zrušit výběr</button></div>` : ''}
     ${L.rows.length ? `<div class="tablewrap"><table class="t"><thead><tr><th class="cb"><input type="checkbox" id="sall" ${st.sel.size && st.sel.size === L.rows.length ? 'checked' : ''}></th><th>Datum</th><th>Produkt</th><th>Vel.</th><th>Kanál</th><th>Sklad</th><th class="n">Cena</th><th class="n">Nákup</th><th class="n">Zisk</th><th class="n">Marže</th><th>Odesláno</th><th></th></tr></thead><tbody>
-      ${L.rows.map(s => `<tr class="click ${st.sel.has(s.id) ? 'sel' : ''}" data-id="${s.id}"><td class="cb"><input type="checkbox" data-scb="${s.id}" ${st.sel.has(s.id) ? 'checked' : ''}></td><td class="small">${C.fmtDate(s.date)}${s.order_no ? `<br><span class="muted">${esc(s.order_no)}</span>` : ''}${s.tracking_no ? `<br>${trackLink(s.tracking_no, s.carrier)}` : ''}</td><td>${prodCell(s)}</td><td><b>${esc(s.size || '')}</b></td>
+      ${L.rows.map(s => `<tr class="click ${st.sel.has(s.id) ? 'sel' : ''}" data-id="${s.id}"><td class="cb"><input type="checkbox" data-scb="${s.id}" ${st.sel.has(s.id) ? 'checked' : ''}></td><td class="small">${C.fmtDate(s.date)}${s.order_no ? `<br><span class="muted">${esc(s.order_no)}</span>` : ''}${s.photo_count ? `<br><span class="muted" title="Fotky u prodeje">${ic('img').replace('<svg', '<svg width="12" height="12"')} ${s.photo_count}</span>` : ''}${s.tracking_no ? `<br>${trackLink(s.tracking_no, s.carrier)}` : ''}</td><td>${prodCell(s)}</td><td><b>${esc(s.size || '')}</b></td>
         <td>${esc(s.channel_name || '–')}</td><td class="small">${esc(s.warehouse_name || C.SOURCES[s.source])}</td>
         <td class="n">${kc(s.fin.revenue)}${s.currency !== 'CZK' ? `<br><span class="muted small">${kc(s.price, s.currency)}</span>` : ''}</td>
         <td class="n">${s.fin.commission != null ? `<span class="muted small">provize</span><br>${kc(s.fin.commission)}` : kc(s.fin.purchase)}</td><td class="n"><b>${signKc(s.fin.profit)}</b></td><td class="n">${pct(s.fin.margin)}</td>
@@ -166,7 +189,7 @@ async function render(m, st, extra, alive) {
   $$('tr[data-id]', m).forEach(tr => tr.onclick = (e) => { if (e.target.closest('input,a')) return; saleDialog(+tr.dataset.id, rerender); });
   const sall = $('#sall', m); if (sall) sall.onchange = () => { if (sall.checked) L.rows.forEach(x => st.sel.add(x.id)); else st.sel.clear(); rerender(); };
   $$('[data-scb]', m).forEach(cb => { cb.onclick = (e) => e.stopPropagation(); cb.onchange = () => { const id = +cb.dataset.scb; cb.checked ? st.sel.add(id) : st.sel.delete(id); rerender(); }; });
-  $$('[data-sbulk]', m).forEach(b => b.onclick = () => { if (b.dataset.sbulk === 'clear') { st.sel.clear(); return rerender(); } paidToDialog([...st.sel], async () => { st.sel.clear(); await loadRefs(); rerender(); }); });
+  $$('[data-sbulk]', m).forEach(b => b.onclick = () => { if (b.dataset.sbulk === 'clear') { st.sel.clear(); return rerender(); } if (b.dataset.sbulk === 'delete') return deleteDialog(L.rows.filter(x => st.sel.has(x.id)), () => { st.sel.clear(); rerender(); }); paidToDialog([...st.sel], async () => { st.sel.clear(); await loadRefs(); rerender(); }); });
 }
 
 window.Pages.sales = { render };

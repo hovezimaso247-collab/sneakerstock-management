@@ -1,7 +1,7 @@
 {
   "name": "sneakerstock-management",
   "productName": "SneakerStock Management",
-  "version": "1.7.0",
+  "version": "1.8.0",
   "description": "Sklad, nákupy, prodeje a vratky sneakers a streetwearu.",
   "main": "main.js",
   "author": "Milda",
