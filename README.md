@@ -2,16 +2,17 @@
 
 Desktopová aplikace pro Windows na sklad, nákupy, prodeje a vratky sneakers a streetwearu.
 
-**Verze 1.0** obsahuje:
+**Verze 1.1** obsahuje:
 - **Sklady:** hlavní, vlastní a externí, s provizí nebo pevnou částkou pro vlastníka, archivací a historií přesunů.
 - **Sklad zboží:** filtry, hledání a hromadné akce (přesun, status, smazání). Produkty mají fotky.
 - **Nákupy:** nákup rovnou vytvoří kusy ve vybraném skladu a můžeš k němu přiložit doklad.
 - **Prodeje:** zisk a marže v Kč, prodeje v EUR s kurzem ČNB, prodeje mimo sklad a přehled vyplacení vlastníkům.
 - **Vratky:** průběh vratky po krocích a kontrola zboží. Kus se sám vrátí do skladu, nebo se odepíše. Zisk se přepočítá a jsou k tomu i statistiky vratek.
 - **Přehled, log aktivit a zálohy:** ruční zálohy a automatická záloha jednou denně.
+- **Import z Excelu, CSV a Google Sheets:** inventář i historické prodeje, rozpoznání sloupců, € a Kč z formátu buňky, kurzy ČNB, dohledání nákupních cen z druhé tabulky, náhled chyb a duplicit a vrácení importu zpět.
 - **Automatické aktualizace** přes GitHub Releases.
 
-Připravujeme: inzeráty a cross-listing na platformy, statistiky po letech, import a export z Excelu a Google Sheets a katalog pro zákazníky.
+Připravujeme: export do Excelu a Google Sheets, statistiky po letech, inzeráty a cross-listing na platformy a katalog pro zákazníky.
 
 Data jsou jen v počítači, v souboru `%APPDATA%\SneakerStock Management\data.db`. Při aktualizaci ani při odinstalaci se nemažou.
 

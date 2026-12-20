@@ -170,3 +170,54 @@ const throwsMsg = (fn, re) => assert.throws(fn, (e) => re.test(e.message));
 
   console.log(`\n${n} testů prošlo (${db.kind})`);
 })().catch(e => { console.error(e); process.exit(1); });
+
+// ---------- import (1.1) ----------
+(async () => {
+  await new Promise(r => setTimeout(r, 50));
+  const fs = require('fs'), path = require('path');
+  const X = require('../lib/xlsx'); const I = require('../lib/importer');
+  const wb = X.readWorkbook(fs.readFileSync(path.join(__dirname, 'fixtures', 'sample.xlsx')));
+  assert.deepEqual(wb.sheets.map(s => s.name), ['stock', '2025', 'sold']);
+  assert.equal(wb.sheets[0].rows[1][3].v, 150); assert.ok(/€/.test(wb.sheets[0].rows[1][3].f)); assert.equal(wb.sheets[1].rows[1][7].v, true);
+  ok('čtení .xlsx: listy, čísla, formát měny, ano/ne');
+  const csv = X.readCsv('Název;SKU;Velikost;Cena\n"Boty; s středníkem";AB1234;42;"1 200 Kč"\n');
+  assert.equal(csv.sheets[0].rows[1][0].v, 'Boty; s středníkem'); assert.equal(csv.sheets[0].rows[1][3].v, '1 200 Kč'); ok('čtení CSV se středníky a uvozovkami');
+  assert.equal(I.size({ v: 38 + 2 / 3 }), '38 2/3'); assert.equal(I.size({ v: '48 1/2' }), '48.5'); assert.equal(I.size({ v: 44 }), '44'); assert.equal(I.size({ v: '42,5' }), '42.5');
+  assert.equal(I.dateOf({ v: '08.01.' }, '2025'), '2025-01-08'); assert.equal(I.dateOf({ v: '6.11' }, '2023'), '2023-11-06'); assert.equal(I.dateOf({ v: '31.02.' }, '2025'), null); assert.equal(I.dateOf({ v: '2024-03-05', f: 'date' }), '2024-03-05');
+  assert.deepEqual(I.money({ v: 150, f: '[$€]#,##0' }, 'CZK'), { amount: 15000, cur: 'EUR', guessed: false }); assert.equal(I.money({ v: '2 167,5 Kč' }, 'CZK').amount, 216750);
+  assert.equal(I.conditionOf('Half + B-Grade'), 'bgrade'); assert.equal(I.conditionOf('halfbox blbej label'), 'bez_vika'); assert.equal(I.conditionOf('full'), 'nove'); assert.equal(I.yesNo({ v: 'mám' }), 1); assert.equal(I.yesNo({ v: 'nemam' }), 0);
+  ok('import: velikosti, data bez roku, měny, halfbox, mám/nemam');
+
+  const db = new Db(':memory:'); S._seed(db);
+  const rate = (cur) => cur === 'CZK' ? 1 : cur === 'EUR' ? 25 : null;
+  const inv = I.analyze(db, S, wb, { kind: 'inventory', sheets: ['stock'] }, rate);
+  assert.deepEqual(inv.map, { name: 0, sku: 1, size: 2, price: 3, note: 4 }); assert.equal(inv.totals.rows, 5); assert.equal(inv.errors.length, 0); assert.equal(inv.skipped.headings, 2);
+  assert.equal(inv.rows[0].priceCzk, 375000); assert.equal(inv.rows[1].condition, 'bez_vika'); assert.equal(inv.rows[2].condition, 'nove'); assert.equal(inv.rows[4].size, 'OS'); assert.equal(inv.rows[3].sku, null);
+  const r1 = I.run(db, S, inv, { warehouse_id: 1, source: 'sample.xlsx' });
+  assert.equal(r1.created, 5); assert.equal(S.listItems(db, {}).value, 375000 + 130000 * 2 + 162500 + 120000);
+  assert.equal(db.get("SELECT COUNT(*) AS n FROM products WHERE sku IS NULL").n, 2); assert.equal(db.get("SELECT brand FROM products WHERE sku = 'FD9871-400'").brand, 'Nike');
+  assert.ok(/kurz ČNB/.test(S.listItems(db, { q: 'Test One' }).rows[0].note));
+  ok('import inventáře: nadpisy přeskočené, € přepočtené, halfbox, bez SKU, značka z názvu');
+  const inv2 = I.analyze(db, S, wb, { kind: 'inventory', sheets: ['stock'] }, rate); assert.equal(inv2.totals.dups, 5); assert.throws(() => I.run(db, S, inv2, { warehouse_id: 1 }), /Není co/);
+  ok('opakovaný import inventáře se pozná jako duplicita');
+
+  const sal = I.analyze(db, S, wb, { kind: 'sales', sheets: ['2025'], match: { sheet: 'sold' } }, rate, wb);
+  assert.equal(sal.map.date, 6); assert.equal(sal.map.received, 7); assert.equal(sal.map.channel, 5); assert.equal(sal.totals.rows, 3); assert.equal(sal.errors.length, 1);
+  assert.deepEqual(sal.match.stats, { exact: 2, loose: 1, none: 0 }); // 1 000 Kč vs 950 Kč → only by SKU and size
+  const j4 = sal.rows.find(r => r.sku === 'DH6927-161'); assert.equal(j4.price.cur, 'EUR'); assert.equal(j4.priceCzk, 500000); assert.equal(j4.buyCzk, 375000); assert.equal(j4.profit, 125000); assert.equal(j4.received, 1);
+  assert.equal(sal.rows.find(r => r.sku === 'JI4395').size, '38 2/3');
+  const ch = Object.fromEntries(sal.channels.map(c => [c.raw, c])); assert.ok(ch['PikaStore'].channel_id); assert.equal(ch['Sneak Emil'].rare, true); // jen 1 prodej → do „Jiné“, jméno zůstane v poznámce
+  const r2 = I.run(db, S, sal, { source: 'sample.xlsx', channelMap: { [ch['FB'].key]: 'none' } });
+  assert.equal(r2.created, 3); const L = S.listSales(db, {}); assert.equal(L.rows.length, 3); assert.equal(L.totals.profit, 125000 + 30000 + 40000);
+  assert.equal(L.rows.find(s => s.sku === 'JI4395').channel_id, null); assert.ok(!S.listChannels(db, { all: true }).some(c => c.name === 'Sneak Emil')); assert.ok(L.rows.some(s => s.channel_name === 'Jiné' && /kde: Sneak Emil/.test(s.note || '')));
+  assert.equal(S.listItems(db, {}).count, 5); assert.equal(S.listSales(db, { unreceived: true }).rows.length, 1);
+  ok('import prodejů: sloupce, nákupní ceny z druhé tabulky, kanály, peníze přijaty, sklad se nemění');
+  assert.equal(I.analyze(db, S, wb, { kind: 'sales', sheets: ['2025'] }, rate).totals.dups, 3); ok('opakovaný import prodejů se pozná jako duplicita');
+
+  assert.equal(S.listImportBatches(db).length, 2);
+  S.undoImport(db, r2.batch); assert.equal(S.listSales(db, {}).rows.length, 0);
+  const it = S.listItems(db, {}).rows[0]; S.sellItem(db, { item_id: it.id, channel_id: 1, price: '100' });
+  assert.throws(() => S.undoImport(db, r1.batch), /prodan/);
+  ok('vrácení importu zpět, a ne když už je kus z importu prodaný');
+  console.log(`\nVšechny testy importu prošly`);
+})().catch(e => { console.error(e); process.exit(1); });

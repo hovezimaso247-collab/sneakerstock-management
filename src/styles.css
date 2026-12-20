@@ -100,7 +100,7 @@ h3.sec { font: 700 14px 'Inter Display'; margin: 18px 0 8px; color: var(--muted)
 .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; margin-bottom: 14px; }
 .kpi { background: rgba(28, 24, 64, .86); border: 1px solid var(--line); border-radius: var(--radius); padding: 14px 16px; }
 .kpi > span { color: var(--muted); font-size: 12.5px; display: block; }
-.kpi b { display: block; font: 700 24px/1.2 'Inter Display'; font-variant-numeric: tabular-nums; margin-top: 2px; }
+.kpi b { display: block; font: 700 24px/1.2 'Inter Display'; font-variant-numeric: tabular-nums; margin-top: 2px; overflow-wrap: anywhere; }
 .kpi em { font-style: normal; color: var(--muted); font-size: 12px; }
 .kpi.lead b { color: var(--accent); font-weight: 900; font-size: 28px; }
 

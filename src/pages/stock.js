@@ -88,7 +88,7 @@ function wireSku(root) {
 function addDialog(done, preset = {}) {
   modal(`<h2>Přidat zboží</h2>${datalists()}<datalist id="dl-products"></datalist>
     <div class="form">
-      <label class="f">SKU / style code <b>*</b><input type="text" name="sku" list="dl-products" placeholder="např. DD1391-100" value="${esc(preset.sku || '')}" autofocus></label>
+      <label class="f">SKU / style code<input type="text" name="sku" list="dl-products" placeholder="např. DD1391-100" value="${esc(preset.sku || '')}" autofocus></label>
       <label class="f">Název <b>*</b><input type="text" name="name" value="${esc(preset.name || '')}"></label>
       <div data-pinfo class="wide" style="margin-top:-6px"></div>
       <label class="f">Značka<input type="text" name="brand" list="dl-brands" value="${esc(preset.brand || '')}"></label>

@@ -8,6 +8,8 @@ const { Db } = require('./lib/db');
 const svc = require('./lib/service');
 const fx = require('./lib/fx');
 const C = require('./lib/calc');
+const xlsx = require('./lib/xlsx');
+const importer = require('./lib/importer');
 
 const APP_NAME = 'SneakerStock&Management';
 protocol.registerSchemesAsPrivileged([{ scheme: 'ssm', privileges: { standard: true, secure: true, supportFetchAPI: true } }]);
@@ -208,6 +210,21 @@ function registerIpc() {
   ipcMain.handle('sys:openAttachment', (_, name) => shell.openPath(path.join(attDir(), path.basename(String(name)))));
   ipcMain.handle('sys:deletePurchase', (_, id) => { const r = svc.deletePurchase(db, id); removeFile(attDir(), r.attachment); return true; });
 
+  // import
+  ipcMain.handle('sys:importPickFile', async () => {
+    const r = await dialog.showOpenDialog(win, { title: 'Vybrat tabulku', properties: ['openFile'], filters: [{ name: 'Tabulky', extensions: ['xlsx', 'csv', 'txt'] }] });
+    if (r.canceled || !r.filePaths[0]) return null;
+    try { return keepBook(path.basename(r.filePaths[0]), xlsx.readWorkbook(fs.readFileSync(r.filePaths[0]), r.filePaths[0])); }
+    catch (e) { logError('import-read', e); throw new Error('Soubor se nepodařilo přečíst. Ulož ho prosím jako .xlsx nebo .csv (starý formát .xls aplikace neumí).'); }
+  });
+  ipcMain.handle('sys:importFromUrl', (_, url) => bookFromUrl(url));
+  ipcMain.handle('sys:importAnalyze', async (_, o) => { try { return await analyzeImport(o); } catch (e) { if (e instanceof svc.UserError) throw new Error(e.message); logError('import-analyze', e); throw e; } });
+  ipcMain.handle('sys:importRun', (_, o) => {
+    if (!lastPreview) throw new Error('Nejdřív zobraz náhled importu.');
+    try { const r = importer.run(db, svc, lastPreview, { ...o, source: lastPreview.source, sheets: lastPreview.sheets }); lastPreview = null; return r; }
+    catch (e) { if (e instanceof svc.UserError) throw new Error(e.message); logError('import-run', e); throw new Error('Import se nepovedl: ' + e.message); }
+  });
+
   // backups
   ipcMain.handle('sys:backups', () => listBackups());
   ipcMain.handle('sys:backupNow', async () => {
@@ -223,6 +240,40 @@ function registerIpc() {
     try { restoreFrom(file); } catch (e) { logError('restore', e); if (!db) openDb(); throw new Error('Soubor není platná záloha této aplikace.'); }
     return true;
   });
+}
+
+// ---- import from Excel / CSV / Google Sheets ----
+const books = new Map(); let lastPreview = null; let bookSeq = 0;
+function keepBook(name, wb) {
+  const id = String(++bookSeq); books.set(id, { name, wb }); if (books.size > 6) books.delete(books.keys().next().value);
+  return { id, name, sheets: wb.sheets.map(s => ({ name: s.name, rows: s.rows.filter(r => r.some(c => c && c.v != null && String(c.v).trim() !== '')).length })) };
+}
+async function bookFromUrl(url) {
+  const u = String(url || '').trim(); const g = u.match(/docs\.google\.com\/spreadsheets\/d\/([a-zA-Z0-9_-]+)/);
+  if (!g && !/^https?:\/\//.test(u)) throw new Error('Vlož odkaz na tabulku Google Sheets (začíná https://docs.google.com/spreadsheets/…).');
+  const target = g ? `https://docs.google.com/spreadsheets/d/${g[1]}/export?format=xlsx` : u;
+  let r; try { r = await net.fetch(target, { redirect: 'follow' }); } catch (e) { throw new Error('Tabulku se nepodařilo stáhnout. Zkontroluj připojení k internetu.'); }
+  const buf = Buffer.from(await r.arrayBuffer());
+  const isZip = buf.length > 4 && buf.readUInt32LE(0) === 0x04034b50;
+  if (!r.ok || (g && !isZip)) throw new Error('Google tabulku nejde otevřít. V Google Sheets klikni na Sdílet → Obecný přístup → „Kdokoli s odkazem“ (stačí Čtenář) a zkus to znovu. Nebo tabulku stáhni jako .xlsx a vyber soubor.');
+  return keepBook(g ? 'Google Sheets' : u.split('/').pop(), xlsx.readWorkbook(buf, target));
+}
+async function analyzeImport(o) {
+  const b = books.get(String(o.book)); if (!b) throw new Error('Soubor už není načtený, vyber ho prosím znovu.');
+  const mb = o.match && o.match.book ? books.get(String(o.match.book)) : null;
+  const opts = { kind: o.kind, sheets: o.sheets, map: o.map, defCur: o.defCur || 'CZK', missingDate: o.missingDate || 'previous', match: mb ? { sheet: o.match.sheet, map: o.match.map } : null };
+  // 1st pass finds which years have foreign money, then the ČNB rates for those years are loaded once
+  const probe = importer.analyze(db, svc, b.wb, opts, () => 1, mb && mb.wb);
+  let rateOf, rateError = null; const manual = o.manualRates || {};
+  const years = [...probe.totals.years, C.isoDay().slice(0, 4)];
+  if (probe.totals.foreign || (probe.match && true)) {
+    try { rateOf = await fx.rateBook(db, svc, years, (u) => net.fetch(u)); }
+    catch (e) { rateError = String(e.message || e); logError('import-rates', e); }
+  }
+  const rates = (cur, iso) => cur === 'CZK' ? 1 : manual[cur] ? Number(String(manual[cur]).replace(',', '.')) || null : rateOf ? rateOf(cur, iso) : null;
+  const p = importer.analyze(db, svc, b.wb, opts, rates, mb && mb.wb);
+  lastPreview = { ...p, source: b.name + (mb && mb.name !== b.name ? ' + ' + mb.name : '') };
+  return { ...p, rateError, source: lastPreview.source, rows: p.rows.map(r => ({ ...r })) };
 }
 
 app.whenReady().then(() => {
