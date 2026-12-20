@@ -503,6 +503,44 @@ const throwsMsg = (fn, re) => assert.throws(fn, (e) => re.test(e.message));
     assert.equal(S.applyPlatformSync(dp, A, null, { error: 'Nejsi přihlášený.' }).error, 'Nejsi přihlášený.'); assert.equal(S.platformSyncReport(dp, A).error, 'Nejsi přihlášený.');
     ok('platformy: přečtené inzeráty se spárují se skladem podle SKU nebo názvu a velikosti');
   }
+  // ---- 2.4: what is left to list, SKUs a platform lacks ----
+  {
+    const PL = require('../lib/platforms');
+    const dm = new Db(':memory:'); S._seed(dm); const P = S.listingChannels(dm); const [A, B] = P.map(c => c.id);
+    const a = S.addItems(dm, { sku: 'DD1391-100', name: 'Panda', lines: [{ size: '42', qty: 2, purchase_price: '2000' }, { size: '43', purchase_price: '2000' }] });
+    S.setItemListings(dm, a[0], P.map(c => c.id)); // size 42: one piece everywhere → complete
+    S.setItemListings(dm, a[2], [A]);
+    let mL = S.missingListings(dm);
+    assert.deepEqual(mL.rows.map(r => [r.size, r.count, r.missing.length]), [['43', 1, P.length - 1]]);
+    assert.equal(mL.platforms.find(p => p.id === A).missing, 0); assert.equal(mL.platforms.find(p => p.id === B).missing, 1);
+    assert.equal(S.missingListings(dm, { channel: A }).rows.length, 0);
+    // SKU lists
+    const b = S.addItems(dm, { sku: 'FZ4811-001', name: 'AJ3 WYWS', lines: [{ size: '38', purchase_price: '3000' }] });
+    S.addItems(dm, { sku: 'bez SKU 7', name: 'Bez kódu', lines: [{ size: 'M', purchase_price: '100' }] });
+    assert.deepEqual(S.skusToCheck(dm, A).map(x => x.sku), ['FZ4811-001']); // DD1391-100 listed on A, bez SKU skipped
+    assert.deepEqual(S.skusToCheck(dm, B).map(x => x.sku), ['FZ4811-001']); // DD1391-100 is listed on every platform
+    assert.equal(S.recordSkuCheck(dm, B, { sku: 'FZ4811-001', name: 'AJ3 WYWS', found: false }), 'missing');
+    assert.equal(S.recordSkuCheck(dm, B, { sku: 'DD1391-100', name: 'Panda', found: true }), 'found');
+    assert.deepEqual(S.skusToCheck(dm, B), []); // both tried this week
+    assert.equal(S.skusToCheck(dm, B, { all: true }).length, 1);
+    let L = S.listPlatformSkus(dm).find(c => c.id === B); assert.deepEqual(L.skus.map(x => [x.sku, x.status, x.in_stock]), [['FZ4811-001', 'missing', 1]]); assert.equal(L.checked.n, 2);
+    assert.equal(S.skuBadge(dm), 1);
+    assert.equal(S.missingListings(dm, { channel: B }).rows.find(r => r.sku === 'FZ4811-001').blocked[0], B);
+    S.markSkusRequested(dm, B); assert.equal(S.skuBadge(dm), 0);
+    S.recordSkuCheck(dm, B, { sku: 'FZ4811-001', found: false }); assert.equal(S.listPlatformSkus(dm).find(c => c.id === B).skus[0].status, 'requested'); // stays requested
+    S.recordSkuCheck(dm, B, { sku: 'FZ4811-001', found: true }); assert.equal(S.listPlatformSkus(dm).find(c => c.id === B).skus.length, 0); // added by the shop
+    S.addPlatformSku(dm, A, { sku: 'iv4311-100', note: 'napsat' }); L = S.listPlatformSkus(dm).find(c => c.id === A); assert.equal(L.skus[0].sku, 'IV4311-100'); assert.equal(L.skus[0].source, 'manual');
+    S.recordSkuCheck(dm, A, { sku: 'IV4311-100', found: true }); assert.equal(S.listPlatformSkus(dm).find(c => c.id === A).skus.length, 1); // manual entries stay until "Už jde"
+    S.setPlatformSku(dm, L.skus[0].id, { status: 'done' }); assert.equal(S.listPlatformSkus(dm).find(c => c.id === A).skus.length, 0);
+    // judging a search
+    const before = ['Nový inzerát', 'Hledat produkt'];
+    assert.deepEqual(PL.judgeSku(before, [...before, 'Air Jordan 3 Retro WYWS', 'FZ4811 001'], 'FZ4811-001', 'x'), { found: true });
+    assert.equal(PL.judgeSku(before, [...before, "A Ma Maniére x Air Jordan 3 Retro 'While You Were Sleeping'"], 'FZ4811-001', "A Ma Maniére x Air Jordan 3 Retro 'While You Were Sleeping'").found, true);
+    assert.deepEqual(PL.judgeSku(before, [...before, 'Nebyly nalezeny žádné výsledky'], 'FZ4811-001', 'x'), { found: false });
+    assert.equal(PL.judgeSku(before, before, 'FZ4811-001', 'x').unsure, true);
+    new Function('return ' + PL.FIND_INPUT_JS); new Function('return ' + PL.PAGE_LINES_JS);
+    ok('chybí zalistovat (hlavní sklad) a seznam SKU, která platforma nemá');
+  }
   // ---- picture search helpers (StockX, 360°, GOAT) ----
   {
     const X = require('../lib/stockx');

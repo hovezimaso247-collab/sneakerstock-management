@@ -296,3 +296,9 @@ pre.log { background: rgba(18, 15, 43, .7); border: 1px solid var(--line); borde
 .sync a.warn { color: var(--orange); font-weight: 600; }
 .syncd { margin-top: 8px; padding: 10px 12px; border-radius: 10px; background: var(--surface2); }
 .syncd p { margin: 4px 0 6px; }
+table.miss td.c, table.miss th.c { text-align: center; }
+table.miss td.r, table.miss th.r { text-align: right; }
+table.miss th.c { font-size: 11.5px; }
+.mono { font-family: ui-monospace, Consolas, monospace; font-size: .95em; }
+.skup .li .sp { min-width: 0; }
+table.miss td:first-child { max-width: 340px; }
