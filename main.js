@@ -1,6 +1,6 @@
 // Milda Stock Manager – Electron main process: window, tray, database, backups, updates.
 'use strict';
-const { app, BrowserWindow, ipcMain, shell, dialog, Notification, Tray, Menu, nativeImage, protocol, net, safeStorage } = require('electron');
+const { app, BrowserWindow, ipcMain, shell, dialog, Notification, Tray, Menu, nativeImage, protocol, net, safeStorage, session } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { pathToFileURL } = require('url');
@@ -178,6 +178,51 @@ async function catalogTick() {
     if (catalogHash(catalogFiles().files) === c.lastHash) return;
     await cfPublish({ quiet: true });
   } catch (e) { logError('catalog', e); }
+}
+
+// ---- sales platforms: the seller account in the app's own window (the person signs in, the app keeps only the session) ----
+const capture = require('./lib/pagecapture');
+const platWins = new Map();
+const platPartition = (id) => 'persist:plat-' + id;
+const platOf = (id) => { const c = svc.listChannels(db, { all: true }).find(x => x.id === Number(id) && x.kind === 'platform'); if (!c) throw new Error('Platforma neexistuje.'); return c; };
+async function captureLayout(w, plat) {
+  const r = await w.webContents.executeJavaScript(capture.CAPTURE_JS, true);
+  const dir = path.join(app.getPath('documents'), 'Milda platformy'); fs.mkdirSync(dir, { recursive: true });
+  const d = new Date(); const stamp = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}_${String(d.getHours()).padStart(2, '0')}-${String(d.getMinutes()).padStart(2, '0')}-${String(d.getSeconds()).padStart(2, '0')}`;
+  const safe = plat.name.replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '');
+  const file = path.join(dir, `${safe}_${stamp}.txt`);
+  fs.writeFileSync(file, `Milda Stock Manager ${app.getVersion()} · stavba stránky platformy ${plat.name}\nAdresa: ${r.url}\nNázev: ${r.title}\nPrvků: ${r.count}\n(hodnoty polí a hesla se neukládají, e-maily a telefony jsou zamaskované)\n\n${r.lines}\n`);
+  svc.addLog(db, 'sklad', `Uložena stavba stránky ${plat.name}: ${path.basename(file)}`);
+  return file;
+}
+function openPlatform(id, url) {
+  const plat = platOf(id);
+  const old = platWins.get(plat.id); if (old && !old.isDestroyed()) { if (url) old.loadURL(url); old.show(); old.focus(); return true; }
+  const w = new BrowserWindow({ width: 1280, height: 900, title: plat.name, icon: path.join(__dirname, 'build', 'icon.png'),
+    webPreferences: { partition: platPartition(plat.id), contextIsolation: true, sandbox: true, nodeIntegration: false } });
+  w.webContents.setUserAgent(`Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${process.versions.chrome} Safari/537.36`);
+  // sign-in pop-ups (Google, Apple…) stay in the same session
+  w.webContents.setWindowOpenHandler(() => ({ action: 'allow', overrideBrowserWindowOptions: { width: 600, height: 750, webPreferences: { partition: platPartition(plat.id), contextIsolation: true, sandbox: true } } }));
+  const save = async () => { try { const f = await captureLayout(w, plat); shell.showItemInFolder(f);
+    dialog.showMessageBox(w, { type: 'info', title: 'Uloženo', message: 'Stavba stránky je uložená.', detail: `${path.basename(f)}\n\nSoubor je v Dokumentech ve složce „Milda platformy“. Než ho pošleš, můžeš si ho otevřít v Poznámkovém bloku a zkontrolovat.` }); }
+    catch (e) { dialog.showErrorBox('Nepovedlo se', String(e.message || e)); } };
+  w.setMenu(Menu.buildFromTemplate([
+    { label: '◀ Zpět', click: () => w.webContents.canGoBack() && w.webContents.goBack() },
+    { label: '⟳ Obnovit', click: () => w.webContents.reload() },
+    { label: '⌂ Domů', click: () => w.loadURL(plat.url) },
+    { label: '💾 Uložit stavbu stránky (pro napojení)', click: save },
+  ]));
+  w.on('closed', () => { platWins.delete(plat.id); send('data:changed', { what: 'platforms' }); });
+  platWins.set(plat.id, w); w.loadURL(url || plat.url);
+  return true;
+}
+async function platformStatus() {
+  const out = [];
+  for (const c of svc.listingChannels(db)) {
+    let cookies = 0; try { const host = new URL(c.url).hostname.split('.').slice(-2).join('.'); cookies = (await session.fromPartition(platPartition(c.id)).cookies.get({})).filter(k => String(k.domain).replace(/^\./, '').endsWith(host)).length; } catch (_) {}
+    out.push({ id: c.id, name: c.name, url: c.url, session: cookies > 0, open: !!(platWins.get(c.id) && !platWins.get(c.id).isDestroyed()) });
+  }
+  return out;
 }
 
 // ---- calendar reminders: checked every minute ----
@@ -447,6 +492,10 @@ function registerIpc() {
   ipcMain.handle('sys:removeProductImage', (_, imageId) => { const r = svc.removeProductImage(db, imageId); if (r) removeFile(imgDir(), r.file); return r && r.product; });
   ipcMain.handle('sys:addReturnPhotos', async (_, returnId) => { let r = null; for (const f of await pickImages()) r = svc.addReturnPhoto(db, returnId, storeImage(f)); return r; });
   ipcMain.handle('sys:removeReturnPhoto', (_, photoId) => { const r = svc.removeReturnPhoto(db, photoId); if (r) removeFile(imgDir(), r.file); return r && r.ret; });
+  ipcMain.handle('sys:platformStatus', () => platformStatus());
+  ipcMain.handle('sys:openPlatformFolder', () => { const dir = path.join(app.getPath('documents'), 'Milda platformy'); fs.mkdirSync(dir, { recursive: true }); shell.openPath(dir); return true; });
+  ipcMain.handle('sys:platformOpen', (_, id, url) => openPlatform(id, url));
+  ipcMain.handle('sys:platformLogout', async (_, id) => { const p = platOf(id); const w = platWins.get(p.id); if (w && !w.isDestroyed()) w.close(); await session.fromPartition(platPartition(p.id)).clearStorageData(); svc.addLog(db, 'sklad', `Odhlášeno z platformy ${p.name}`); return platformStatus(); });
   ipcMain.handle('sys:catalogStatus', () => catStatus());
   ipcMain.handle('sys:catalogSaveOptions', (_, o) => { const k = Object.keys(catalog.DEFAULTS); svc.setSettings(db, { catalog: Object.fromEntries(k.map(x => [x, x in o ? o[x] : catOpts()[x]])) }); return catStatus(); });
   ipcMain.handle('sys:catalogData', () => catalog.catalogData(db));

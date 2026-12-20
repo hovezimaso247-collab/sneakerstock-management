@@ -52,7 +52,8 @@ async function sellDialog(itemId, done) {
   (root, close) => {
     wireMoney(root, () => ({ purchase_price: it.purchase_price, wh_kind: wh.kind, settle: wh.settle, commission_pct: wh.commission_pct, fees_by: wh.fees_by }), $('[data-preview]', root));
     $('[data-close]', root).onclick = close;
-    onSave($('[data-save]', root), async () => { await call('sellItem', { item_id: itemId, ...formData(root) }); toast('Prodej uložen'); close(); await loadRefs(); done && done(); });
+    onSave($('[data-save]', root), async () => { const sold = await call('sellItem', { item_id: itemId, ...formData(root) }); const pl = sold.plan || {}; const nTasks = (pl.delist || []).length + (pl.relist || []).length;
+      toast(nTasks ? `Prodej uložen. Na Inzerátech ${nTasks === 1 ? 'čeká 1 úkol' : nTasks < 5 ? `čekají ${nTasks} úkoly` : `čeká ${nTasks} úkolů`} (${pl.relist && pl.relist.length ? 'znovu vystavit' : 'stáhnout z ostatních platforem'}).` : 'Prodej uložen'); window.App.updateBadge(); close(); await loadRefs(); done && done(); });
   });
 }
 

@@ -445,6 +445,29 @@ const throwsMsg = (fn, re) => assert.throws(fn, (e) => re.test(e.message));
     assert.equal(S.stats(ds, { from: '2026-01-01', to: '2026-12-20' }).series.unit, 'month');
     ok('statistiky: součty, srovnání s předchozím obdobím, doba prodeje, rozpad, stáří skladu');
   }
+  // ---- 2.1: cross-listing after a sale ----
+  {
+    const dx = new Db(':memory:'); S._seed(dx); const P = S.listingChannels(dx); const [A, B, Cc] = P.map(c => c.id);
+    // two identical pieces: the second takes over the listings and is put up again where the first sold
+    const tw = S.addItems(dx, { sku: 'CL-1', name: 'Cross bota', lines: [{ size: '42', qty: 2, purchase_price: '1500' }] });
+    const other = S.addItems(dx, { sku: 'CL-1', name: 'Cross bota', lines: [{ size: '42', purchase_price: '1700' }] })[0]; // different price → not a twin
+    S.setItemListings(dx, tw[0], [A, B, Cc]);
+    S.sellItem(dx, { item_id: tw[0], channel_id: A, price: '3000' });
+    let T = S.listListingTasks(dx); assert.deepEqual(T.map(t => [t.kind, t.channel_id, t.item_id]), [['relist', A, tw[1]]]);
+    assert.deepEqual(S.getItem(dx, tw[1]).listed.sort(), [B, Cc].sort()); assert.equal(S.getItem(dx, tw[1]).status, 'vystaveno');
+    S.setListingTask(dx, T[0].id, 'done'); assert.deepEqual(S.getItem(dx, tw[1]).listed.sort(), [A, B, Cc].sort()); assert.equal(S.listingTaskBadge(dx), 0);
+    // the last piece: taken down everywhere else
+    S.sellItem(dx, { item_id: tw[1], channel_id: B, price: '3000' });
+    T = S.listListingTasks(dx); assert.deepEqual(T.map(t => [t.kind, t.channel_id]).sort(), [['delist', A], ['delist', Cc]].sort());
+    assert.equal(S.getItem(dx, other).listed.length, 0);
+    S.setListingTask(dx, T[0].id, 'skipped'); assert.equal(S.listingTaskBadge(dx), 1);
+    // sold outside the platforms (Instagram): a twin keeps every listing, nothing to do
+    const tw2 = S.addItems(dx, { sku: 'CL-2', name: 'Druhá', lines: [{ size: '44', qty: 2, purchase_price: '900' }] });
+    S.setItemListings(dx, tw2[0], [A, B]); const insta = S.listChannels(dx).find(c => c.kind !== 'platform');
+    S.sellItem(dx, { item_id: tw2[0], channel_id: insta.id, price: '2000' });
+    assert.deepEqual(S.getItem(dx, tw2[1]).listed.sort(), [A, B].sort()); assert.equal(S.listingTaskBadge(dx), 1);
+    ok('cross-listing: stejný kus převezme inzeráty a vystaví se znovu, poslední kus se jinde stáhne');
+  }
   // ---- picture search helpers (StockX, 360°, GOAT) ----
   {
     const X = require('../lib/stockx');

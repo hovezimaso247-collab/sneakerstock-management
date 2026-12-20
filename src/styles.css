@@ -210,6 +210,7 @@ table.t .prodcell b { white-space: normal; }
 @media (max-width: 1100px) { .grid2 { grid-template-columns: 1fr; } }
 .grid2 > div { min-width: 0; }
 .oldest .li .sp { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tasks .li { align-items: flex-start; padding: 10px 4px; } .tasks .li .sp { white-space: normal; } .tasks .li.stale { opacity: .6; }
 .howto { margin: 0; padding-left: 20px; line-height: 1.6; } .howto a, a[data-ext], #export { color: var(--accent); }
 .catgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 10px; }
 .catcard { display: flex; gap: 10px; padding: 10px; border: 1px solid var(--line); border-radius: 12px; align-items: flex-start; }
