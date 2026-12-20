@@ -8,6 +8,8 @@ const { Db } = require('./lib/db');
 const svc = require('./lib/service');
 const fx = require('./lib/fx');
 const C = require('./lib/calc');
+// ordinary Chrome on Windows; real Chrome sends only the major version (Chrome/130.0.0.0)
+const CHROME_UA = `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${process.versions.chrome.split('.')[0]}.0.0.0 Safari/537.36`;
 const xlsx = require('./lib/xlsx');
 const importer = require('./lib/importer');
 const catalog = require('./lib/catalog');
@@ -182,6 +184,22 @@ async function catalogTick() {
 
 // ---- sales platforms: the seller account in the app's own window (the person signs in, the app keeps only the session) ----
 const capture = require('./lib/pagecapture');
+// a platform's whole session (page, its frames and background workers) speaks as one ordinary Chrome on Windows,
+// so security checks such as Cloudflare's do not loop over a mismatch
+const prepared = new Set();
+function prepPlatformSession(id) {
+  const ses = session.fromPartition(platPartition(id)); if (prepared.has(id)) return ses; prepared.add(id);
+  ses.setUserAgent(CHROME_UA, 'cs-CZ,cs,en-US,en');
+  ses.webRequest.onBeforeSendHeaders((d, cb) => { const h = d.requestHeaders; for (const k of Object.keys(h)) if (k.toLowerCase() === 'user-agent') h[k] = CHROME_UA; cb({ requestHeaders: h }); });
+  return ses;
+}
+// a check stuck in a loop: forget only the security check's cookies and the cache (the sign-in stays), then try again
+async function resetCheck(id, w) {
+  const ses = prepPlatformSession(id);
+  for (const c of await ses.cookies.get({})) if (/^(cf_|__cf|_cfuvid|cf_clearance)/.test(c.name)) { const url = `http${c.secure ? 's' : ''}://${String(c.domain).replace(/^\./, '')}${c.path || '/'}`; await ses.cookies.remove(url, c.name).catch(() => {}); }
+  await ses.clearCache();
+  if (w && !w.isDestroyed()) w.webContents.reloadIgnoringCache();
+}
 const platWins = new Map();
 const platPartition = (id) => 'persist:plat-' + id;
 const platOf = (id) => { const c = svc.listChannels(db, { all: true }).find(x => x.id === Number(id) && x.kind === 'platform'); if (!c) throw new Error('Platforma neexistuje.'); return c; };
@@ -198,9 +216,10 @@ async function captureLayout(w, plat) {
 function openPlatform(id, url) {
   const plat = platOf(id);
   const old = platWins.get(plat.id); if (old && !old.isDestroyed()) { if (url) old.loadURL(url); old.show(); old.focus(); return true; }
+  prepPlatformSession(plat.id);
   const w = new BrowserWindow({ width: 1280, height: 900, title: plat.name, icon: path.join(__dirname, 'build', 'icon.png'),
     webPreferences: { partition: platPartition(plat.id), contextIsolation: true, sandbox: true, nodeIntegration: false } });
-  w.webContents.setUserAgent(`Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${process.versions.chrome} Safari/537.36`);
+  w.webContents.setUserAgent(CHROME_UA);
   // sign-in pop-ups (Google, Apple…) stay in the same session
   w.webContents.setWindowOpenHandler(() => ({ action: 'allow', overrideBrowserWindowOptions: { width: 600, height: 750, webPreferences: { partition: platPartition(plat.id), contextIsolation: true, sandbox: true } } }));
   const save = async () => { try { const f = await captureLayout(w, plat); shell.showItemInFolder(f);
@@ -211,6 +230,7 @@ function openPlatform(id, url) {
     { label: '⟳ Obnovit', click: () => w.webContents.reload() },
     { label: '⌂ Domů', click: () => w.loadURL(plat.url) },
     { label: '💾 Uložit stavbu stránky (pro napojení)', click: save },
+    { label: '🛡 Zaseknuté ověření? Zkusit znovu', click: () => resetCheck(plat.id, w) },
   ]));
   w.on('closed', () => { platWins.delete(plat.id); send('data:changed', { what: 'platforms' }); });
   platWins.set(plat.id, w); w.loadURL(url || plat.url);
@@ -330,7 +350,7 @@ let imgJob = null;
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 function stockxWindow() {
   const w = new BrowserWindow({ show: false, width: 1280, height: 900, webPreferences: { partition: 'persist:stockx', images: false, backgroundThrottling: false, contextIsolation: true, sandbox: true } });
-  w.webContents.setUserAgent(`Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${process.versions.chrome} Safari/537.36`);
+  w.webContents.setUserAgent(CHROME_UA);
   w.webContents.setAudioMuted(true); w.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   return w;
 }
@@ -347,7 +367,7 @@ async function readPage(w, url, script, timeout = 15000) {
 // a window that draws pictures (offscreen), used to photograph a 360° viewer when no picture can be downloaded
 function shotWindow() {
   const w = new BrowserWindow({ show: false, width: 1280, height: 1000, webPreferences: { offscreen: true, partition: 'persist:stockx', backgroundThrottling: false, contextIsolation: true, sandbox: true } });
-  w.webContents.setUserAgent(`Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${process.versions.chrome} Safari/537.36`);
+  w.webContents.setUserAgent(CHROME_UA);
   w.webContents.setAudioMuted(true); w.webContents.setWindowOpenHandler(() => ({ action: 'deny' })); w.webContents.setFrameRate(10);
   return w;
 }
