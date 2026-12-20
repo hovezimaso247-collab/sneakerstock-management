@@ -165,6 +165,17 @@ table.t .prodcell b { white-space: normal; }
 .lines { display: grid; gap: 6px; }
 .lines .ln { display: grid; gap: 6px; align-items: center; }
 .lines .ln.head { color: var(--muted); font-size: 12px; font-weight: 600; }
+.pname em.psub { display: block; font-style: normal; color: var(--muted); font-size: 12px; margin-top: 2px; }
+.pname em.psub strong { color: var(--text); }
+.plats { display: flex; flex-wrap: wrap; gap: 4px; max-width: 260px; cursor: pointer; }
+.plats .chip { font-size: 11px; padding: 2px 7px; border-radius: 999px; background: rgba(46, 204, 113, .16); color: #6ee7a0; white-space: nowrap; }
+.plats .pill { font-size: 11px; }
+.platgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 8px; }
+.platgrid label { display: flex; align-items: center; gap: 8px; padding: 9px 11px; border: 1px solid var(--line); border-radius: 10px; cursor: pointer; }
+.platgrid label.on { border-color: rgba(46, 204, 113, .55); background: rgba(46, 204, 113, .08); }
+.platgrid select { margin-left: auto; width: auto; padding: 4px 8px; font-size: 12px; }
+.rcv .li.done { opacity: .55; }
+.rcv .li.done b { text-decoration: line-through; }
 a.trk { display: inline-flex; align-items: center; gap: 4px; color: var(--blue); font-size: 12px; text-decoration: none; white-space: nowrap; }
 a.trk:hover { text-decoration: underline; }
 a.trk svg { width: 13px; height: 13px; }

@@ -1,7 +1,7 @@
 // Prodeje: list with profit and margin, selling a piece, sales outside the stock, owner payouts.
 (function () {
 'use strict';
-const { trackingFields, trackLink, kc0, signKc0, C, api, $, $$, esc, kc, num, pct, ic, toast, call, modal, confirmBox, formData, onSave, refs, loadRefs, opts, whOptions, chOptions, mapOpts, listOpts, datalists, prodCell, retPill, moneyIn, periodControl, wirePeriod, rangeOf, onType, signKc } = window.U;
+const { paidToField, trackingFields, trackLink, kc0, signKc0, C, api, $, $$, esc, kc, num, pct, ic, toast, call, modal, confirmBox, formData, onSave, refs, loadRefs, opts, whOptions, chOptions, mapOpts, listOpts, datalists, prodCell, retPill, moneyIn, periodControl, wirePeriod, rangeOf, onType, signKc } = window.U;
 
 // ---------- money form shared by "sell" and "sale detail" ----------
 const moneyFields = (s = {}) => `
@@ -45,7 +45,7 @@ async function sellDialog(itemId, done) {
   const wh = refs.allWarehouses.find(w => w.id === it.warehouse_id) || {};
   modal(`<h2>Prodat</h2><div class="row" style="margin-bottom:14px">${prodCell(it, `<span style="font-family:inherit">vel. <b style="display:inline;color:var(--text)">${esc(it.size)}</b> · ${esc(C.condLabel(it.condition))} · ${esc(it.warehouse_name)}</span>`)}</div>
     <div class="form three">${moneyFields({})}<label class="f wide">Poznámka<input type="text" name="note"></label>
-      ${trackingFields({})}<label class="check wide"><input type="checkbox" name="received"> Peníze už jsou přijaté</label></div>
+      ${paidToField({})}${trackingFields({})}<label class="check wide"><input type="checkbox" name="received"> Peníze už jsou přijaté</label></div>
     <div class="preview" data-preview></div>
     ${wh.kind === 'external' ? `<p class="small muted">Externí sklad ${esc(wh.name)}${wh.owner ? ` (${esc(wh.owner)})` : ''}: ${wh.settle === 'commission' ? `provize ${String(wh.commission_pct).replace('.', ',')} %, poplatky nese ${wh.fees_by === 'owner' ? 'vlastník' : 'tvoje strana'}` : 'vlastníkovi se vyplácí nákupní cena kusu'}. Po prodeji ti aplikace připomene vyzvednutí a vyplacení.</p>` : ''}
     <div class="foot"><button class="btn" data-close>Zrušit</button><button class="btn primary" data-save>Uložit prodej</button></div>`,
@@ -64,7 +64,7 @@ function manualDialog(done) {
       <label class="f">Velikost<input type="text" name="size" list="dl-sizes"></label><label class="f">Stav zboží<span>${window.U.condPicker('nove')}</span></label>
       <label class="f">Nákupní cena (Kč)<input type="text" name="purchase_price" placeholder="když nevíš, nech prázdné"></label>
       ${moneyFields({ ship_status: 'doruceno' })}<label class="f wide">Poznámka<input type="text" name="note"></label>
-      ${trackingFields({})}<label class="check wide"><input type="checkbox" name="received" checked> Peníze už jsou přijaté</label></div>
+      ${paidToField({})}${trackingFields({})}<label class="check wide"><input type="checkbox" name="received" checked> Peníze už jsou přijaté</label></div>
     <div class="preview" data-preview></div>
     <div class="foot"><button class="btn" data-close>Zrušit</button><button class="btn primary" data-save>Uložit prodej</button></div>`,
   (root, close) => {
@@ -85,7 +85,7 @@ async function saleDialog(id, done) {
       ${app ? '' : `<label class="f">Název<input type="text" name="name" value="${esc(s.name || '')}"></label><label class="f">SKU<input type="text" name="sku" value="${esc(s.sku || '')}"></label><label class="f">Velikost<input type="text" name="size" list="dl-sizes" value="${esc(s.size || '')}"></label>
         <label class="f">Značka<input type="text" name="brand" list="dl-brands" value="${esc(s.brand || '')}"></label><label class="f">Nákupní cena (Kč)<input type="text" name="purchase_price" value="${esc(moneyIn(s.purchase_price))}"></label><span></span>`}
       ${moneyFields(s)}<label class="f wide">Poznámka<input type="text" name="note" value="${esc(s.note || '')}"></label>
-      ${trackingFields(s)}<label class="check wide"><input type="checkbox" name="received" ${s.received ? 'checked' : ''}> Peníze od platformy / kupce jsou přijaté</label></div>
+      ${paidToField(s)}${trackingFields(s)}<label class="check wide"><input type="checkbox" name="received" ${s.received ? 'checked' : ''}> Peníze od platformy / kupce jsou přijaté</label></div>
     <div class="preview" data-preview></div>
     ${f.returned ? `<div class="preview"><div><span>Vratka</span><b>${retPill(ret.status)}</b></div><div><span>Vráceno zákazníkovi</span><b>${kc(f.refund)}</b></div><div><span>Náklady vratky</span><b>${kc(f.returnCosts)}</b></div><div><span>Zisk po vratce</span><b>${signKc(f.profit)}</b></div></div>` : ''}
     <div class="foot"><button class="btn danger ghost" data-del>${ic('trash')}Smazat prodej</button>
@@ -105,15 +105,27 @@ async function saleDialog(id, done) {
   }, { wide: true });
 }
 
+// ---------- bulk: where the money went ----------
+function paidToDialog(list, done) {
+  modal(`<h2>Kam šly peníze · ${list.length} prodejů</h2><p class="muted">Napiš Banka nebo jméno osoby. Prázdné pole údaj smaže.</p>
+    <div class="form">${paidToField({ paid_to: 'Banka' })}<label class="check wide"><input type="checkbox" name="received" checked> Zároveň označit jako zaplacené</label></div>
+    <div class="foot"><button class="btn" data-close>Zrušit</button><button class="btn primary" data-save>Uložit</button></div>`, (root, close) => {
+    $('[data-close]', root).onclick = close;
+    onSave($('[data-save]', root), async () => { const d = formData(root); const n = await call('setSalesPaidTo', list, d.paid_to, { received: d.received }); toast(`Uloženo u ${n} prodejů`); close(); done(); });
+  });
+}
+
 // ---------- page ----------
 async function render(m, st, extra, alive) {
   st.period = st.period || 'year';
   if (extra && extra.sale) setTimeout(() => saleDialog(extra.sale, () => window.App.refresh()), 0);
   if (extra && extra.unpaid) { st.unpaid = true; st.period = 'all'; }
   const r = rangeOf(st);
-  const f = { ...r, warehouse_id: st.wh || undefined, channel_id: st.ch || undefined, brand: st.brand || undefined, source: st.source || undefined, returned: !!st.returned, unpaid: !!st.unpaid, unreceived: !!st.unreceived, q: st.q || undefined };
+  const f = { ...r, warehouse_id: st.wh || undefined, channel_id: st.ch || undefined, brand: st.brand || undefined, source: st.source || undefined, returned: !!st.returned, unpaid: !!st.unpaid, unreceived: !!st.unreceived, paid_to: st.paidTo || undefined, q: st.q || undefined };
+  st.sel = st.sel || new Set();
   const [L, U2] = await Promise.all([api.call('listSales', f), api.call('listSales', { unpaid: true })]); if (!alive()) return;
   const t = L.totals;
+  const vis = new Set(L.rows.map(x => x.id)); for (const id of [...st.sel]) if (!vis.has(id)) st.sel.delete(id);
   const owe = new Map(); for (const s of U2.rows) { const k = s.warehouse_name || '?'; owe.set(k, (owe.get(k) || 0) + s.fin.payout); }
   m.innerHTML = `
     <div class="top"><div><h1>Prodeje</h1><p>${num(t.count)} prodejů${t.returned ? ` · ${num(t.returned)} vrácených` : ''}</p></div><span class="sp"></span>
@@ -129,27 +141,32 @@ async function render(m, st, extra, alive) {
     <div class="toolbar">${periodControl(st, 'sales')}
       <select id="f-wh">${whOptions(st.wh, 'Všechny sklady', { all: true })}</select><select id="f-ch">${chOptions(st.ch, 'Všechny kanály')}</select>
       <select id="f-brand">${listOpts(refs.options.brands, st.brand, 'Všechny značky')}</select><select id="f-src">${mapOpts(C.SOURCES, st.source, 'Každý zdroj')}</select>
+      <select id="f-pt">${opts([['__none', 'Kam šly peníze: nezadáno'], ...(refs.options.payees || []).map(v => [v, 'Peníze: ' + v])], st.paidTo, 'Kam šly peníze: vše')}</select>
       <label class="check"><input type="checkbox" id="f-ret" ${st.returned ? 'checked' : ''}> Jen vrácené</label><label class="check"><input type="checkbox" id="f-unpaid" ${st.unpaid ? 'checked' : ''}> Jen nevyplacené vlastníkům</label><label class="check"><input type="checkbox" id="f-unrec" ${st.unreceived ? 'checked' : ''}> Jen nepřijaté peníze</label>
       <input type="search" id="f-q" placeholder="Název, SKU, objednávka…" value="${esc(st.q || '')}">
       ${st.unpaid && L.rows.length ? `<button class="btn sm" id="payall">${ic('check')}Označit zobrazené jako vyplacené</button>` : ''}</div>
-    ${L.rows.length ? `<div class="tablewrap"><table class="t"><thead><tr><th>Datum</th><th>Produkt</th><th>Vel.</th><th>Kanál</th><th>Sklad</th><th class="n">Cena</th><th class="n">Nákup</th><th class="n">Zisk</th><th class="n">Marže</th><th>Odesláno</th><th></th></tr></thead><tbody>
-      ${L.rows.map(s => `<tr class="click" data-id="${s.id}"><td class="small">${C.fmtDate(s.date)}${s.order_no ? `<br><span class="muted">${esc(s.order_no)}</span>` : ''}${s.tracking_no ? `<br>${trackLink(s.tracking_no, s.carrier)}` : ''}</td><td>${prodCell(s)}</td><td><b>${esc(s.size || '')}</b></td>
+    ${st.sel.size ? `<div class="selbar">Vybráno ${st.sel.size} prodejů · ${kc(L.rows.filter(x => st.sel.has(x.id)).reduce((a, x) => a + x.fin.revenue, 0))}<span class="sp"></span><button class="btn sm" data-sbulk="paidto">Kam šly peníze…</button><button class="btn sm" data-sbulk="clear">Zrušit výběr</button></div>` : ''}
+    ${L.rows.length ? `<div class="tablewrap"><table class="t"><thead><tr><th class="cb"><input type="checkbox" id="sall" ${st.sel.size && st.sel.size === L.rows.length ? 'checked' : ''}></th><th>Datum</th><th>Produkt</th><th>Vel.</th><th>Kanál</th><th>Sklad</th><th class="n">Cena</th><th class="n">Nákup</th><th class="n">Zisk</th><th class="n">Marže</th><th>Odesláno</th><th></th></tr></thead><tbody>
+      ${L.rows.map(s => `<tr class="click ${st.sel.has(s.id) ? 'sel' : ''}" data-id="${s.id}"><td class="cb"><input type="checkbox" data-scb="${s.id}" ${st.sel.has(s.id) ? 'checked' : ''}></td><td class="small">${C.fmtDate(s.date)}${s.order_no ? `<br><span class="muted">${esc(s.order_no)}</span>` : ''}${s.tracking_no ? `<br>${trackLink(s.tracking_no, s.carrier)}` : ''}</td><td>${prodCell(s)}</td><td><b>${esc(s.size || '')}</b></td>
         <td>${esc(s.channel_name || '–')}</td><td class="small">${esc(s.warehouse_name || C.SOURCES[s.source])}</td>
         <td class="n">${kc(s.fin.revenue)}${s.currency !== 'CZK' ? `<br><span class="muted small">${kc(s.price, s.currency)}</span>` : ''}</td>
         <td class="n">${s.fin.commission != null ? `<span class="muted small">provize</span><br>${kc(s.fin.commission)}` : kc(s.fin.purchase)}</td><td class="n"><b>${signKc(s.fin.profit)}</b></td><td class="n">${pct(s.fin.margin)}</td>
         <td class="cb" title="${s.ship_status === 'ceka' ? 'Čeká na odeslání' : C.SHIP[s.ship_status]}"><input type="checkbox" data-ship="${s.id}" ${s.ship_status !== 'ceka' ? 'checked' : ''}></td>
-        <td>${s.fin.returned ? '<span class="pill warn">Vráceno</span> ' : ''}${s.wh_kind === 'external' && s.fin.payout > 0 ? (s.payout_paid ? '<span class="pill ok">Vyplaceno</span>' : '<span class="pill bad">Nevyplaceno</span>') : ''}${!s.fin.returned && s.received === 0 ? ' <span class="pill bad">Nezaplaceno</span>' : ''}${!s.fin.returned && s.received === 1 ? ' <span class="pill ok">Zaplaceno</span>' : ''}</td></tr>`).join('')}
+        <td>${s.fin.returned ? '<span class="pill warn">Vráceno</span> ' : ''}${s.wh_kind === 'external' && s.fin.payout > 0 ? (s.payout_paid ? '<span class="pill ok">Vyplaceno</span>' : '<span class="pill bad">Nevyplaceno</span>') : ''}${!s.fin.returned && s.received === 0 ? ' <span class="pill bad">Nezaplaceno</span>' : ''}${!s.fin.returned && s.received === 1 ? ' <span class="pill ok">Zaplaceno</span>' : ''}${s.paid_to ? `<br><span class="small muted">→ ${esc(s.paid_to)}</span>` : ''}</td></tr>`).join('')}
       </tbody></table></div>` : `<div class="panel empty"><h3>Žádné prodeje</h3><p>Prodej se uloží tlačítkem Prodat u kusu ve Skladu. V tomhle období a s těmito filtry nic není.</p></div>`}`;
   const rerender = () => window.App.refresh();
   wirePeriod(m, st, 'sales', rerender);
   const bind = (id, key) => { $(id, m).onchange = (e) => { st[key] = e.target.type === 'checkbox' ? e.target.checked : e.target.value; rerender(); }; };
-  bind('#f-wh', 'wh'); bind('#f-ch', 'ch'); bind('#f-brand', 'brand'); bind('#f-src', 'source'); bind('#f-ret', 'returned'); bind('#f-unpaid', 'unpaid'); bind('#f-unrec', 'unreceived');
+  bind('#f-wh', 'wh'); bind('#f-ch', 'ch'); bind('#f-brand', 'brand'); bind('#f-src', 'source'); bind('#f-ret', 'returned'); bind('#f-unpaid', 'unpaid'); bind('#f-unrec', 'unreceived'); bind('#f-pt', 'paidTo');
   onType($('#f-q', m), (v) => { st.q = v; rerender().then(() => { const q = $('#f-q'); if (q) { q.focus(); q.setSelectionRange(q.value.length, q.value.length); } }); });
   $('#manual', m).onclick = () => manualDialog(rerender);
   $('#tostock', m).onclick = () => window.App.go('stock');
   const pa = $('#payall', m); if (pa) pa.onclick = async () => { const list = L.rows.filter(s => !s.payout_paid).map(s => s.id); if (await confirmBox('Označit jako vyplacené?', `${list.length} prodejů za ${kc(L.rows.reduce((a, s) => a + s.fin.payout, 0))}.`, { ok: 'Vyplaceno' })) { await call('setPayoutPaid', list, true); rerender(); } };
   $$('[data-ship]', m).forEach(cb => { cb.onclick = (e) => e.stopPropagation(); cb.onchange = async () => { try { await call('setSaleShipped', +cb.dataset.ship, cb.checked); toast(cb.checked ? 'Označeno jako odeslané' : 'Čeká na odeslání'); } catch (_) { cb.checked = !cb.checked; } }; });
   $$('tr[data-id]', m).forEach(tr => tr.onclick = (e) => { if (e.target.closest('input,a')) return; saleDialog(+tr.dataset.id, rerender); });
+  const sall = $('#sall', m); if (sall) sall.onchange = () => { if (sall.checked) L.rows.forEach(x => st.sel.add(x.id)); else st.sel.clear(); rerender(); };
+  $$('[data-scb]', m).forEach(cb => { cb.onclick = (e) => e.stopPropagation(); cb.onchange = () => { const id = +cb.dataset.scb; cb.checked ? st.sel.add(id) : st.sel.delete(id); rerender(); }; });
+  $$('[data-sbulk]', m).forEach(b => b.onclick = () => { if (b.dataset.sbulk === 'clear') { st.sel.clear(); return rerender(); } paidToDialog([...st.sel], async () => { st.sel.clear(); await loadRefs(); rerender(); }); });
 }
 
 window.Pages.sales = { render };

@@ -45,9 +45,9 @@ async function call(method, ...args) { try { return await api.call(method, ...ar
 async function sys(name, ...args) { try { return await api.sys(name, ...args); } catch (e) { toast(e, true); throw e; } }
 const quiet = (p) => p.catch(() => undefined);
 
-function modal(html, onMount, { wide = false } = {}) {
+function modal(html, onMount, { wide = false, onClose = null } = {}) {
   const s = document.createElement('div'); s.className = 'scrim'; s.innerHTML = `<div class="modal${wide ? ' wide' : ''}">${html}</div>`;
-  const close = () => { s.remove(); document.removeEventListener('keydown', key); };
+  let closed = false; const close = () => { if (closed) return; closed = true; s.remove(); document.removeEventListener('keydown', key); onClose && onClose(); };
   const key = (e) => { if (e.key === 'Escape' && document.body.lastElementChild === s) close(); };
   let down = null; s.addEventListener('mousedown', e => { down = e.target; }); s.addEventListener('mouseup', e => { if (e.target === s && down === s) close(); });
   document.addEventListener('keydown', key); document.body.appendChild(s);
@@ -74,6 +74,10 @@ async function loadRefs() {
   const [w, wa, c, ca, o, s] = await Promise.all([api.call('listWarehouses'), api.call('listWarehouses', { archived: true }), api.call('listChannels'), api.call('listChannels', { all: true }), api.call('filterOptions'), api.call('getSettings')]);
   Object.assign(refs, { warehouses: w, allWarehouses: wa, channels: c, allChannels: ca, options: o, settings: s });
 }
+// platforms where pieces get listed (Nastavení → Prodejní kanály → "Listuji zde")
+const listPlats = () => refs.allChannels.filter(c => c.kind === 'platform' && c.active && c.listing !== 0);
+const platName = (id) => (refs.allChannels.find(c => c.id === Number(id)) || {}).name || '?';
+const platShort = (id) => platName(id).replace(/\s*\(.*\)\s*/, '');
 const mainWh = () => refs.warehouses.find(w => w.kind === 'main') || refs.warehouses[0];
 const whName = (id) => (refs.allWarehouses.find(w => w.id === Number(id)) || {}).name || '–';
 const opts = (pairs, sel, empty) => (empty != null ? `<option value="">${esc(empty)}</option>` : '') + pairs.map(([v, l]) => `<option value="${esc(v)}" ${String(v) === String(sel ?? '') ? 'selected' : ''}>${esc(l)}</option>`).join('');
@@ -88,7 +92,8 @@ const listOpts = (arr, sel, empty) => opts(arr.map(x => [x, x]), sel, empty);
 const datalists = () => `<datalist id="dl-sizes">${C.SIZE_SUGGEST.map(s => `<option value="${s}">`).join('')}</datalist>
   <datalist id="dl-brands">${refs.options.brands.map(s => `<option value="${esc(s)}">`).join('')}</datalist>
   <datalist id="dl-cats">${[...new Set(['Boty', 'Oblečení', 'Doplňky', ...refs.options.categories])].map(s => `<option value="${esc(s)}">`).join('')}</datalist>
-  <datalist id="dl-suppliers">${refs.options.suppliers.map(s => `<option value="${esc(s)}">`).join('')}</datalist>`;
+  <datalist id="dl-suppliers">${refs.options.suppliers.map(s => `<option value="${esc(s)}">`).join('')}</datalist>
+  <datalist id="dl-payees">${(refs.options.payees || ['Banka']).map(s => `<option value="${esc(s)}">`).join('')}</datalist>`;
 
 // ---------- small pieces ----------
 const statusPill = (s) => `<span class="pill s-${s}">${esc(C.STATUSES[s] || s)}</span>`;
@@ -111,6 +116,7 @@ document.addEventListener('change', (e) => {
   const none = box.querySelector('[data-condnone]'); if (none) none.style.display = flags.length ? 'none' : '';
 });
 // parcel tracking: number + carrier, "Sledovat" opens the carrier's page
+const paidToField = (o = {}) => `<label class="f">Kam šly peníze<input type="text" name="paid_to" list="dl-pt" value="${esc(o.paid_to || '')}" placeholder="Banka nebo jméno osoby"><datalist id="dl-pt">${(refs.options.payees || ['Banka']).map(v => `<option value="${esc(v)}">`).join('')}</datalist></label>`;
 const trackingFields = (o = {}) => `<label class="f">Sledovací číslo zásilky<div class="row" style="flex-wrap:nowrap"><input type="text" name="tracking_no" value="${esc(o.tracking_no || '')}" placeholder="např. Z1234567890"><button type="button" class="btn sm" data-track title="Otevřít sledování u dopravce">${ic('link')}Sledovat</button></div></label>
   <label class="f">Dopravce<select name="carrier">${opts(Object.entries(C.CARRIERS), o.carrier || 'auto')}</select></label>`;
 const trackLink = (no, carrier) => { const u = C.trackingUrl(no, carrier); return u ? `<a href="#" class="trk" data-trackurl="${esc(u)}" title="Sledovat zásilku ${esc(no)}">${ic('link')}${esc(no)}</a>` : ''; };
@@ -151,7 +157,7 @@ const rangeOf = (st) => { const [from, to] = periodRange(st.period, st); return 
 function onType(el, fn, ms = 250) { let t; el.oninput = () => { clearTimeout(t); t = setTimeout(() => fn(el.value), ms); }; }
 
 window.U = { C, api, $, $$, esc, num, pct, kc, kc0, signKc, signKc0, ic, toast, call, sys, quiet, modal, confirmBox, formData, onSave, refs, loadRefs, mainWh, whName,
-  opts, whOptions, chOptions, mapOpts, listOpts, datalists, condPicker, condOptions, trackingFields, trackLink, statusPill, retPill, whPill, thumb, prodCell, moneyIn, PERIODS, periodRange, periodControl, wirePeriod, rangeOf, onType };
+  opts, whOptions, chOptions, mapOpts, listOpts, datalists, listPlats, platName, platShort, condPicker, condOptions, paidToField, trackingFields, trackLink, statusPill, retPill, whPill, thumb, prodCell, moneyIn, PERIODS, periodRange, periodControl, wirePeriod, rangeOf, onType };
 window.Pages = {};
 window.Dialogs = {};
 })();

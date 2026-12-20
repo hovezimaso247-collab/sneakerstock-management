@@ -254,6 +254,40 @@ const throwsMsg = (fn, re) => assert.throws(fn, (e) => re.test(e.message));
     assert.equal(S.getPurchase(d3, pu3.id).tracking_no, '1Z999AA10123456784');
     ok('sledovací čísla u prodeje, vratky a nákupu, odkaz na dopravce, odesláno ano/ne, nové kroky vratky');
   }
+  // ---- 1.5: payouts, listings, receiving, bulk edit ----
+  {
+    const d5 = new Db(':memory:'); S._seed(d5);
+    const main = S.listWarehouses(d5).find(w => w.kind === 'main');
+    const ext = S.saveWarehouse(d5, { name: 'Příjem', kind: 'own' });
+    const ids5 = S.addItems(d5, { sku: 'L1', name: 'List bota', warehouse_id: ext.id, condition: 'nove', lines: [{ size: '42', qty: 3, purchase_price: '1500' }] });
+    const plats = S.listingChannels(d5); assert.ok(plats.length >= 7);
+    S.setItemListings(d5, ids5[0], [plats[0].id, plats[1].id]);
+    assert.equal(S.getItem(d5, ids5[0]).status, 'vystaveno');
+    let L5 = S.listItems(d5, {}); const r0 = L5.rows.find(r => r.id === ids5[0]);
+    assert.equal(r0.listed.length, 2); assert.equal(r0.missing.length, plats.length - 2);
+    assert.equal(S.listItems(d5, { missing: 'none' }).count, 2);
+    assert.equal(S.listItems(d5, { missing: String(plats[0].id) }).count, 2);
+    assert.equal(S.bulkListings(d5, ids5, { add: [plats[2].id] }), 3);
+    assert.equal(S.listItems(d5, { missing: String(plats[2].id) }).count, 0);
+    S.setItemListings(d5, ids5[0], [plats[2].id]); assert.equal(S.getItem(d5, ids5[0]).status, 'vystaveno'); // still listed on plats[2]
+    S.bulkListings(d5, [ids5[0]], { remove: [plats[2].id] }); assert.equal(S.getItem(d5, ids5[0]).status, 'skladem');
+    // switching a platform off removes it from "missing"
+    S.saveChannel(d5, { ...plats[6], listing: false }); assert.equal(S.listingChannels(d5).length, plats.length - 1);
+    // bulk edit
+    assert.equal(S.setItemsFields(d5, ids5, { condition: 'bez_vika+bgrade', location: 'B3' }), 3);
+    assert.equal(S.getItem(d5, ids5[1]).condition, 'bez_vika+bgrade'); assert.equal(S.getItem(d5, ids5[1]).location, 'B3');
+    // receiving: piece moves to the main warehouse
+    const rc = S.receiveItem(d5, ids5[1]); assert.equal(rc.moved, 1); assert.equal(S.getItem(d5, ids5[1]).warehouse_id, main.id);
+    assert.equal(S.receiveItem(d5, ids5[1]).moved, 0);
+    // a sold piece leaves its listings
+    const sl5 = S.sellItem(d5, { item_id: ids5[2], channel_id: plats[2].id, price: '3000', paid_to: 'Banka' });
+    assert.equal(S.getItem(d5, ids5[2]).listed.length, 0); assert.equal(S.getSale(d5, sl5.id).paid_to, 'Banka');
+    S.updateSale(d5, sl5.id, { paid_to: 'Viktor' }); assert.equal(S.getSale(d5, sl5.id).paid_to, 'Viktor');
+    assert.deepEqual(S.payees(d5), ['Banka', 'Viktor']);
+    assert.equal(S.listSales(d5, { paid_to: 'viktor' }).rows.length, 1); assert.equal(S.listSales(d5, { paid_to: '__none' }).rows.length, 0);
+    S.setSalesPaidTo(d5, [sl5.id], 'Banka', { received: true }); assert.equal(S.getSale(d5, sl5.id).received, 1);
+    ok('kam šly peníze, zalistování a chybějící platformy, příjem do hlavního skladu, hromadná úprava');
+  }
   // ---- picture search helpers (StockX, 360°, GOAT) ----
   {
     const X = require('../lib/stockx');

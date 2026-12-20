@@ -1,7 +1,7 @@
 // Sklady: main, own and external warehouses, their numbers, settlement with owners and transfer history.
 (function () {
 'use strict';
-const { C, api, $, $$, esc, kc, num, pct, ic, toast, call, modal, confirmBox, formData, onSave, refs, loadRefs, opts, whPill } = window.U;
+const { prodCell, C, api, $, $$, esc, kc, num, pct, ic, toast, call, modal, confirmBox, formData, onSave, refs, loadRefs, opts, whPill } = window.U;
 
 async function render(m, st, extra, alive) {
   const list = await api.call('listWarehouses', { archived: !!st.archived }); if (!alive()) return;
@@ -13,11 +13,42 @@ async function render(m, st, extra, alive) {
       <h3>${esc(w.name)} ${whPill(w)} ${w.archived ? '<span class="pill">Archiv</span>' : ''}</h3>
       <div class="muted small">${w.kind === 'external' ? `${w.owner ? 'Vlastník: ' + esc(w.owner) + ' · ' : ''}${w.settle === 'commission' ? `provize ${String(w.commission_pct ?? 0).replace('.', ',')} %` : 'pevná částka za kus'}` : esc([w.address, w.contact].filter(Boolean).join(' · ') || ' ')}</div>
       <div class="nums"><div><b>${num(w.in_stock)}</b><span>ks skladem</span></div><div><b>${num(w.listed)}</b><span>vystaveno</span></div><div><b>${kc(w.value)}</b><span>hodnota</span></div></div>
-      <div class="row small muted" style="margin-top:10px">${w.in_catalog ? '✓ v katalogu' : '✗ mimo katalog'} · ${w.crosslist ? '✓ cross-listing' : '✗ bez cross-listingu'}</div></div>`).join('')}</div>`;
+      <div class="row small muted" style="margin-top:10px">${w.in_catalog ? '✓ v katalogu' : '✗ mimo katalog'} · ${w.crosslist ? '✓ cross-listing' : '✗ bez cross-listingu'}</div>
+      ${w.kind !== 'main' && !w.archived && w.in_stock ? `<button class="btn sm primary" data-rcv="${w.id}" style="margin-top:12px">${ic('check')}Příjem do hlavního skladu (${num(w.in_stock)})</button>` : ''}</div>`).join('')}</div>`;
   const rerender = () => window.App.refresh();
   $('#arch', m).onchange = (e) => { st.archived = e.target.checked; rerender(); };
   $('#new', m).onclick = () => whDialog(null, rerender);
-  $$('[data-id]', m).forEach(c => c.onclick = () => whDialog(list.find(w => w.id === +c.dataset.id), rerender));
+  $$('[data-id]', m).forEach(c => c.onclick = (e) => { if (e.target.closest('[data-rcv]')) return; whDialog(list.find(w => w.id === +c.dataset.id), rerender); });
+  $$('[data-rcv]', m).forEach(b => b.onclick = (e) => { e.stopPropagation(); receiveDialog(list.find(w => w.id === +b.dataset.rcv), rerender); });
+}
+
+// goods arriving: check each piece and tick it off, it moves to the main warehouse right away
+async function receiveDialog(w, done) {
+  const main = refs.warehouses.find(x => x.kind === 'main'); if (!main) return toast('Nejdřív nastav hlavní sklad.', true);
+  const L = await call('listItems', { warehouse_id: w.id, status: 'aktivni', sort: 'name' });
+  const state = new Map(); let changed = false;
+  modal(`<h2>Příjem zboží: ${esc(w.name)} → ${esc(main.name)}</h2>
+    <p class="muted" style="margin-top:-6px">Zkontroluj kus a klikni na <b>Zkontrolováno</b>, nebo napiš SKU či název a dej Enter. Kus se hned přesune do hlavního skladu. Kdyby ses spletl, dej Vrátit.</p>
+    <div class="row" style="margin-bottom:10px"><input type="search" data-q placeholder="SKU, název nebo velikost…" style="flex:1" autofocus><b data-count></b><button class="btn sm ghost" data-allrcv>Přesunout všechny</button></div>
+    <div class="list rcv" data-list style="max-height:56vh;overflow:auto">${L.rows.map(r => `<div class="li" data-r="${r.id}" data-s="${esc((r.sku + ' ' + r.name + ' ' + r.size).toLowerCase())}">
+      <span class="sp">${prodCell(r, `<em class="psub">vel. <strong>${esc(r.size)}</strong> · ${esc(C.condLabel(r.condition))}${r.location ? ' · ' + esc(r.location) : ''}</em>`)}</span>
+      <span data-act><button class="btn sm primary" data-ok="${r.id}">${ic('check')}Zkontrolováno</button></span></div>`).join('')}</div>
+    <div class="foot"><span class="sp"></span><button class="btn primary" data-close>Hotovo</button></div>`, (root, close) => {
+    const count = () => { const n = [...state.values()].filter(Boolean).length; $('[data-count]', root).textContent = `${n} z ${L.rows.length} zkontrolováno`; };
+    const paint = (id) => { const row = $(`[data-r="${id}"]`, root); const done = !!state.get(id); row.classList.toggle('done', done);
+      $('[data-act]', row).innerHTML = done ? `<span class="pill ok">V hlavním skladu</span> <button class="btn sm ghost" data-undo="${id}">Vrátit</button>` : `<button class="btn sm primary" data-ok="${id}">${ic('check')}Zkontrolováno</button>`; wire(); count(); };
+    const ok = async (id) => { try { await call('receiveItem', id, main.id); state.set(id, true); changed = true; paint(id); } catch (_) {} };
+    const undo = async (id) => { try { await call('moveItems', [id], w.id, { note: 'Příjem vrácen' }); state.set(id, false); paint(id); } catch (_) {} };
+    function wire() { $$('[data-ok]', root).forEach(b => b.onclick = () => ok(+b.dataset.ok)); $$('[data-undo]', root).forEach(b => b.onclick = () => undo(+b.dataset.undo)); }
+    const q = $('[data-q]', root);
+    q.oninput = () => { const v = q.value.trim().toLowerCase(); $$('[data-r]', root).forEach(r => { r.style.display = !v || r.dataset.s.includes(v) ? '' : 'none'; }); };
+    q.onkeydown = async (e) => { if (e.key !== 'Enter') return; const vis = $$('[data-r]', root).filter(r => r.style.display !== 'none' && !state.get(+r.dataset.r));
+      if (vis.length === 1) { await ok(+vis[0].dataset.r); q.value = ''; q.oninput(); } else toast(vis.length ? `Odpovídá ${vis.length} kusů, upřesni hledání nebo klikni.` : 'Žádný nezkontrolovaný kus neodpovídá.', !vis.length); };
+    $('[data-allrcv]', root).onclick = async () => { const rest = L.rows.filter(r => !state.get(r.id)).map(r => r.id); if (!rest.length) return;
+      if (!await confirmBox('Přesunout všechny?', `Přesunout zbývajících ${rest.length} ks do skladu ${esc(main.name)} bez kontroly po kusech?`, { ok: 'Přesunout' })) return;
+      await call('moveItems', rest, main.id, { note: 'Příjem: zboží zkontrolováno' }); rest.forEach(id => { state.set(id, true); paint(id); }); changed = true; };
+    $('[data-close]', root).onclick = close; wire(); count();
+  }, { wide: true, onClose: async () => { if (changed) { await loadRefs(); done(); } } });
 }
 
 async function whDialog(w, done) {
