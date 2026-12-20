@@ -246,7 +246,7 @@ async function itemDialog(id, done) {
 // ---------- product (name, SKU, photos) ----------
 async function productDialog(pid, done) {
   let p = await call('getProduct', pid);
-  const photosHtml = () => `${p.images.map((im, i) => `<div class="photo" style="background-image:url('${api.imgUrl(im.file)}')">${i ? `<button class="first" data-first="${im.id}" title="Dát jako hlavní">hlavní</button>` : ''}<button data-rm="${im.id}" title="Odebrat">×</button></div>`).join('')}<div class="photo add" data-addimg>${ic('plus')}<br>Přidat fotky</div>`;
+  const photosHtml = () => `${p.images.map((im, i) => `<div class="photo" style="background-image:url('${api.imgUrl(im.file)}')">${i ? `<button class="first" data-first="${im.id}" title="Dát jako hlavní">hlavní</button>` : ''}<button data-rm="${im.id}" title="Odebrat">×</button><button class="flip" data-flip="${im.id}" title="Zrcadlově otočit (špička na druhou stranu)">⇄</button></div>`).join('')}<div class="photo add" data-addimg>${ic('plus')}<br>Přidat fotky</div>`;
   modal(`<h2>Produkt</h2>${datalists()}<div class="form">
       <label class="f">SKU / style code<input type="text" name="sku" value="${esc(p.sku)}"></label><label class="f">Název<input type="text" name="name" value="${esc(p.name)}"></label>
       <label class="f">Značka<input type="text" name="brand" list="dl-brands" value="${esc(p.brand || '')}"></label><label class="f">Kategorie<input type="text" name="category" list="dl-cats" value="${esc(p.category || '')}"></label>
@@ -262,6 +262,7 @@ async function productDialog(pid, done) {
       $('[data-addimg]', box).onclick = async () => { const r = await window.U.sys('addProductImages', pid).catch(() => null); if (r) { p = r; wire(); } };
       $$('[data-rm]', box).forEach(b => b.onclick = async () => { const r = await window.U.sys('removeProductImage', +b.dataset.rm).catch(() => null); if (r) { p = r; wire(); } });
       $$('[data-first]', box).forEach(b => b.onclick = async () => { p = await call('moveProductImageFirst', +b.dataset.first); wire(); });
+      $$('[data-flip]', box).forEach(b => b.onclick = async () => { const r = await window.U.sys('flipProductImage', +b.dataset.flip).catch(() => null); if (r) { p = r; wire(); } });
     };
     wire();
     $('[data-close]', root).onclick = () => { close(); done && done(); };
@@ -295,6 +296,7 @@ function imagesDialog(stats, done) {
           <p>${stats.missing ? `Ke <b>${num(stats.missing)}</b> produktům skladem chybí obrázek.` : 'Všechny produkty skladem mají obrázek.'} Aplikace je dohledá na <b>StockX</b> podle SKU: najde produkt, ověří, že SKU sedí, a uloží jeho hlavní obrázek. Když má StockX jen otočný 360° obrázek, udělá z něj snímek. Když to nejde ani tak, najde produkt s fotkou na <b>GOAT</b>. Uloží jen obrázek s <b>bílým pozadím</b>. Když takový nenajde, nechá produkt bez obrázku a doplníš ho ručně.</p>
           ${stats.missing ? '' : '<!--'}<p class="small muted">Trvá to zhruba ${mins} min (pár vteřin na produkt, aby to StockX nebral jako útok). Mezitím můžeš normálně pracovat, okno klidně zavři. Produkty bez SKU se hledají podle názvu a uloží se jen při téměř shodném názvu.</p>${stats.missing ? '' : '-->'}
           ${stats.notFound ? `<label class="check"><input type="checkbox" id="retry"> Zkusit znovu i ${num(stats.notFound)} produktů, které se minule nenašly</label>` : ''}
+          <div class="panel" style="margin-top:14px"><div class="row"><span class="sp" style="flex:1"><b>Špička doprava</b><br><span class="small muted">Zkontroluje hlavní obrázky bot a ty se špičkou vlevo zrcadlově otočí. Nové obrázky se otáčejí samy.</span></span><button class="btn sm" data-orient>Zkontrolovat a otočit</button></div><div data-orientres></div></div>
           <div class="panel" style="margin-top:14px" data-dark><div class="row"><span class="sp" style="flex:1"><b>Obrázky s tmavým pozadím</b><br><span class="small muted">Najde produkty, jejichž hlavní obrázek nemá bílé pozadí, a umožní ho odebrat.</span></span><button class="btn sm" data-darkscan>Zkontrolovat</button></div><div data-darklist></div></div>
           <div class="foot"><button class="btn" data-close>Zavřít</button>${stats.missing ? `<button class="btn primary" data-start>${ic('img')}Spustit hledání</button>` : ''}</div>`;
       } else {
@@ -312,6 +314,13 @@ function imagesDialog(stats, done) {
       on('[data-close]', () => { watchAll = null; close(); done(); });
       on('[data-start]', async () => { const retry = $('#retry', wrap); const r = await window.U.sys('findImages', { retryMisses: !!(retry && retry.checked) }); if (r && r.running) toast('Hledání už běží.'); });
       on('[data-stop]', () => window.U.sys('findImagesStop'));
+      on('[data-orient]', async () => {
+        const box = $('[data-orientres]', wrap); box.innerHTML = '<p class="small muted">Kontroluju obrázky…</p>';
+        const r = await window.U.sys('orientImages').catch(() => null); if (!r) { box.innerHTML = ''; return; }
+        box.innerHTML = `<p class="small" style="margin-top:10px">Zkontrolováno ${num(r.checked)} obrázků bot, otočeno <b>${num(r.flipped)}</b>.${r.unsure.length ? ` U ${num(r.unsure.length)} nešlo směr poznat (např. pantofle nebo fotka shora), zkontroluj je očima a případně otoč tlačítkem ⇄ v detailu produktu:` : ''}</p>
+          ${r.unsure.length ? `<div class="list" style="max-height:200px;overflow:auto">${r.unsure.map(x => `<div class="li"><span class="thumb" style="background-image:url('${api.imgUrl(x.file)}')"></span><span class="sp">${esc(x.name)} <span class="muted small">${esc(x.sku || '')}</span></span><button class="btn sm" data-prod="${x.product_id}">Otevřít</button></div>`).join('')}</div>` : ''}`;
+        $$('[data-prod]', box).forEach(b => b.onclick = () => { watchAll = null; close(); productDialog(+b.dataset.prod, done); });
+      });
       on('[data-darkscan]', async () => {
         const box = $('[data-darklist]', wrap); box.innerHTML = '<p class="small muted">Kontroluju obrázky…</p>';
         const list = await window.U.sys('findDarkImages').catch(() => []);

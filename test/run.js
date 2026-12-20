@@ -314,6 +314,27 @@ const throwsMsg = (fn, re) => assert.throws(fn, (e) => re.test(e.message));
     const tr = shoe(img(200, 140, 0, 0), 200, 140); assert.equal(IC.flattenWhite(tr), true); assert.equal(IC.hasWhiteBackground(tr, 200, 140), true);
     ok('kalendář s připomínkami a upozorněním, obrázky jen s bílým pozadím (průhledné → bílé)');
   }
+  // ---- 1.7: toe pointing right, Refurbished ----
+  {
+    const IC = require('../lib/imagecheck');
+    const W = 300, H = 200; const b = Buffer.alloc(W * H * 4, 255);
+    for (let x = 40; x < 260; x++) { const t = (x - 40) / 220; const top = Math.round(60 + t * t * 70); for (let y = top; y < 160; y++) { const i = (y * W + x) * 4; b[i] = b[i + 1] = b[i + 2] = 30; } }
+    assert.equal(IC.toeDirection(b, W, H), 'right'); IC.flipH(b, W, H); assert.equal(IC.toeDirection(b, W, H), 'left');
+    const box = Buffer.alloc(W * H * 4, 255); for (let x = 50; x < 250; x++) for (let y = 50; y < 150; y++) box[(y * W + x) * 4] = 0;
+    assert.equal(IC.toeDirection(box, W, H), null); // cannot tell → picture is left as it is
+    const d7 = new Db(':memory:'); S._seed(d7);
+    const shoe = S.addItems(d7, { sku: 'SH1', name: 'Bota', lines: [{ size: '42', purchase_price: '100' }] })[0];
+    const tee = S.addItems(d7, { sku: 'TE1', name: 'Triko', category: 'Oblečení', lines: [{ size: 'L', purchase_price: '100' }] })[0];
+    const cap = S.addItems(d7, { sku: 'CP1', name: 'Kšiltovka', lines: [{ size: 'OS', purchase_price: '100' }] })[0];
+    assert.equal(S.isShoeProduct(d7, S.getItem(d7, shoe).product_id), true);
+    assert.equal(S.isShoeProduct(d7, S.getItem(d7, tee).product_id), false);
+    assert.equal(S.isShoeProduct(d7, S.getItem(d7, cap).product_id), false);
+    S.setItemsFields(d7, [shoe], { condition: 'refurb+bez_vika' });
+    assert.equal(C.condLabel(S.getItem(d7, shoe).condition), 'Krabice bez víka · Refurbished');
+    assert.equal(S.listItems(d7, { condition: 'refurb' }).count, 1);
+    assert.equal(require('../lib/importer').conditionOf('refurbished, half'), 'bez_vika+refurb');
+    ok('obrázky bot se špičkou doprava, stav Refurbished');
+  }
   // ---- picture search helpers (StockX, 360°, GOAT) ----
   {
     const X = require('../lib/stockx');

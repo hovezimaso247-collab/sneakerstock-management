@@ -150,23 +150,25 @@ function serveFiles() {
 // copies a picture into the app's folder, made smaller (max 1400 px) so the app and the catalog stay fast
 // pictures are kept as JPG on white: transparent parts become white instead of black
 const IC = require('./lib/imagecheck');
-function prepImage(img) {
+// orient: a shoe seen from the side is mirrored so its toe points right
+function prepImage(img, { orient = false } = {}) {
   const { width, height } = img.getSize(); if (Math.max(width, height) > 1400) img = img.resize(width >= height ? { width: 1400, quality: 'best' } : { height: 1400, quality: 'best' });
-  const size = img.getSize(); const bmp = img.toBitmap();
-  if (IC.flattenWhite(bmp)) img = nativeImage.createFromBitmap(bmp, size);
-  return { img, bmp, size };
+  const size = img.getSize(); const bmp = img.toBitmap(); let changed = IC.flattenWhite(bmp); let flipped = false;
+  if (orient && IC.toeDirection(bmp, size.width, size.height) === 'left') { IC.flipH(bmp, size.width, size.height); changed = true; flipped = true; }
+  if (changed) img = nativeImage.createFromBitmap(bmp, size);
+  return { img, bmp, size, flipped };
 }
 const whiteOk = ({ bmp, size }) => IC.hasWhiteBackground(bmp, size.width, size.height);
 function saveJpg(img) { const name = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}.jpg`; fs.writeFileSync(path.join(imgDir(), name), img.toJPEG(88)); return name; }
-function storeImage(src) {
+function storeImage(src, { orient = false } = {}) {
   const img = nativeImage.createFromPath(src);
-  if (!img.isEmpty()) return saveJpg(prepImage(img).img);
+  if (!img.isEmpty()) return saveJpg(prepImage(img, { orient }).img);
   const name = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}${path.extname(src).toLowerCase()}`; fs.copyFileSync(src, path.join(imgDir(), name)); return name;
 }
 // requireWhite: pictures found automatically are kept only on a white background
-function storeImageBuffer(buf, ext = '.jpg', { requireWhite = false } = {}) {
+function storeImageBuffer(buf, ext = '.jpg', { requireWhite = false, orient = false } = {}) {
   const img = nativeImage.createFromBuffer(buf);
-  if (!img.isEmpty()) { const p = prepImage(img); if (requireWhite && !whiteOk(p)) throw new Error('obrázek nemá bílé pozadí'); return saveJpg(p.img); }
+  if (!img.isEmpty()) { const p = prepImage(img, { orient }); if (requireWhite && !whiteOk(p)) throw new Error('obrázek nemá bílé pozadí'); return saveJpg(p.img); }
   if (requireWhite) throw new Error('obrázek se nedá přečíst');
   const name = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}${ext}`; fs.writeFileSync(path.join(imgDir(), name), buf); return name;
 }
@@ -176,6 +178,29 @@ async function downloadImage(url, opts = {}) {
   const buf = Buffer.from(await r.arrayBuffer()); if (buf.length < 2000) throw new Error('obrázek je prázdný');
   return storeImageBuffer(buf, /png/.test(type) ? '.png' : /webp/.test(type) ? '.webp' : '.jpg', opts);
 }
+// main pictures of shoes turned toe-right; returns how many were checked, turned and could not be judged
+function orientImages() {
+  let checked = 0, flipped = 0; const unsure = [];
+  for (const r of svc.mainImages(db)) {
+    if (!svc.isShoeProduct(db, r.product_id)) continue;
+    const full = path.join(imgDir(), path.basename(r.file)); const img = nativeImage.createFromPath(full); if (img.isEmpty()) continue; checked++;
+    const small = img.resize({ width: 400, quality: 'good' }); const s = small.getSize(); const bmp = small.toBitmap(); IC.flattenWhite(bmp);
+    const dir = IC.toeDirection(bmp, s.width, s.height);
+    if (dir === 'left') { const file = saveJpg(prepImage(img, { orient: true }).img); svc.setProductImageFile(db, r.id, file); removeFile(imgDir(), r.file); flipped++; }
+    else if (!dir) unsure.push({ id: r.id, product_id: r.product_id, name: r.name, sku: r.sku, file: r.file });
+  }
+  svc.addLog(db, 'produkt', `Kontrola směru špičky: ${checked} obrázků, otočeno ${flipped}`);
+  return { checked, flipped, unsure };
+}
+function flipImage(imageId) {
+  const im = db.get('SELECT * FROM product_images WHERE id = ?', imageId); if (!im) throw new Error('Obrázek neexistuje.');
+  const img = nativeImage.createFromPath(path.join(imgDir(), path.basename(im.file))); if (img.isEmpty()) throw new Error('Obrázek se nedá přečíst.');
+  const p = prepImage(img); IC.flipH(p.bmp, p.size.width, p.size.height);
+  const file = saveJpg(nativeImage.createFromBitmap(p.bmp, p.size)); const prod = svc.setProductImageFile(db, imageId, file); removeFile(imgDir(), im.file); return prod;
+}
+// the first picture of a shoe is turned toe-right
+const orientFor = (productId) => svc.isShoeProduct(db, productId) && !db.get('SELECT 1 FROM product_images WHERE product_id = ? LIMIT 1', productId);
+
 // products whose main picture has a dark (not white) background
 function darkImages() {
   const out = [];
@@ -213,7 +238,7 @@ function shotWindow() {
   w.webContents.setAudioMuted(true); w.webContents.setWindowOpenHandler(() => ({ action: 'deny' })); w.webContents.setFrameRate(10);
   return w;
 }
-async function screenshotImage(href) {
+async function screenshotImage(href, orient = false) {
   let w = null;
   try {
     w = shotWindow();
@@ -223,7 +248,7 @@ async function screenshotImage(href) {
     const img = await w.webContents.capturePage({ x: r2.x, y: r2.y, width: r2.width, height: r2.height });
     if (!img || img.isEmpty()) return null;
     const jpg = img.toJPEG(90); if (jpg.length < 8000) return null; // blank picture
-    try { return storeImageBuffer(jpg, '.jpg', { requireWhite: true }); } catch (_) { return null; }
+    try { return storeImageBuffer(jpg, '.jpg', { requireWhite: true, orient }); } catch (_) { return null; }
   } catch (e) { logError('images-shot', e); return null; }
   finally { try { w && w.destroy(); } catch (_) {} }
 }
@@ -239,8 +264,9 @@ async function fromStockx(w, p) {
     if (!stockx.verify(page, p)) continue;
     // product confirmed: its main picture, a 360° frame, the picture named after the address, then a screenshot
     let why = null;
-    for (const url of stockx.imageUrls(page, c.href)) { try { return { file: await downloadImage(url, { requireWhite: true }), url: c.href, from: 'StockX' }; } catch (e) { why = e.message; } }
-    const shot = await screenshotImage(c.href); if (shot) return { file: shot, url: c.href, from: 'StockX (snímek)' };
+    const orient = svc.isShoeProduct(db, p.id);
+    for (const url of stockx.imageUrls(page, c.href)) { try { return { file: await downloadImage(url, { requireWhite: true, orient }), url: c.href, from: 'StockX' }; } catch (e) { why = e.message; } }
+    const shot = await screenshotImage(c.href, orient); if (shot) return { file: shot, url: c.href, from: 'StockX (snímek)' };
     return { error: why === 'obrázek nemá bílé pozadí' ? 'na StockX bez bílého pozadí' : 'na StockX se obrázek nedal uložit' };
   }
   return { none: true };
@@ -256,7 +282,7 @@ async function fromGoat(w, p) {
     if (!page) return { stop: true }; if (page.blocked) return { error: 'GOAT hledání zablokoval' };
     if (!stockx.goatVerify(page, p, c.href)) continue;
     const url = stockx.goatImage(page, c); if (!url) return { error: 'na GOAT produkt bez fotky' };
-    try { return { file: await downloadImage(url, { requireWhite: true }), url: c.href, from: 'GOAT' }; } catch (e) { return { error: e.message === 'obrázek nemá bílé pozadí' ? 'na GOAT bez bílého pozadí' : e.message }; }
+    try { return { file: await downloadImage(url, { requireWhite: true, orient: svc.isShoeProduct(db, p.id) }), url: c.href, from: 'GOAT' }; } catch (e) { return { error: e.message === 'obrázek nemá bílé pozadí' ? 'na GOAT bez bílého pozadí' : e.message }; }
   }
   return { none: true };
 }
@@ -341,11 +367,13 @@ function registerIpc() {
   ipcMain.handle('sys:fxRate', (_, currency, date) => fx.rateFor(db, svc, currency, date || C.isoDay(), (u) => net.fetch(u)));
 
   // pictures
-  ipcMain.handle('sys:addProductImages', async (_, productId) => { let p = null; for (const f of await pickImages()) p = svc.addProductImage(db, productId, storeImage(f)); return p; });
+  ipcMain.handle('sys:addProductImages', async (_, productId) => { let p = null; for (const f of await pickImages()) p = svc.addProductImage(db, productId, storeImage(f, { orient: orientFor(productId) })); return p; });
+  ipcMain.handle('sys:flipProductImage', (_, imageId) => flipImage(Number(imageId)));
+  ipcMain.handle('sys:orientImages', () => orientImages());
   ipcMain.handle('sys:findImages', (_, opts) => { if (imgJob) return { running: true }; runImageJob(opts || {}); return { started: true }; });
   ipcMain.handle('sys:findImagesStop', () => { if (imgJob) imgJob.stop = true; return true; });
   ipcMain.handle('sys:findImagesState', () => imgJob ? { ...imgJob } : null);
-  ipcMain.handle('sys:addProductImageUrl', async (_, productId, url) => { if (!/^https?:\/\//i.test(String(url || '').trim())) throw new Error('Vlož odkaz na obrázek (začíná https://).'); try { return svc.addProductImage(db, productId, await downloadImage(String(url).trim())); } catch (e) { throw new Error('Obrázek se nepodařilo stáhnout: ' + e.message); } });
+  ipcMain.handle('sys:addProductImageUrl', async (_, productId, url) => { if (!/^https?:\/\//i.test(String(url || '').trim())) throw new Error('Vlož odkaz na obrázek (začíná https://).'); try { return svc.addProductImage(db, productId, await downloadImage(String(url).trim(), { orient: orientFor(productId) })); } catch (e) { throw new Error('Obrázek se nepodařilo stáhnout: ' + e.message); } });
   ipcMain.handle('sys:findDarkImages', () => darkImages().map(r => ({ id: r.id, product_id: r.product_id, name: r.name, sku: r.sku, file: r.file })));
   ipcMain.handle('sys:removeDarkImages', (_, list) => { let n = 0; for (const id of (list || []).map(Number)) { const r = svc.removeProductImage(db, id); if (r) { removeFile(imgDir(), r.file); svc.markImageMiss(db, r.product.id, 'tmavé pozadí, doplnit ručně'); n++; } } svc.addLog(db, 'produkt', `Odebráno ${n} obrázků s tmavým pozadím`); return n; });
   ipcMain.handle('sys:removeProductImage', (_, imageId) => { const r = svc.removeProductImage(db, imageId); if (r) removeFile(imgDir(), r.file); return r && r.product; });
