@@ -288,3 +288,11 @@ pre.log { background: rgba(18, 15, 43, .7); border: 1px solid var(--line); borde
 
 @media (max-width: 1250px) { .cols, .cols.three { grid-template-columns: 1fr; } .form.three { grid-template-columns: repeat(2, 1fr); } }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+/* 2.3 platform reading */
+.li.plat { flex-wrap: wrap; }
+.li.plat .sync { flex-basis: 100%; padding: 6px 0 0; }
+.sync.bad { color: var(--red); }
+.sync a { color: var(--blue); }
+.sync a.warn { color: var(--orange); font-weight: 600; }
+.syncd { margin-top: 8px; padding: 10px 12px; border-radius: 10px; background: var(--surface2); }
+.syncd p { margin: 4px 0 6px; }

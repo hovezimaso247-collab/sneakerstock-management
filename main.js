@@ -236,11 +236,81 @@ function openPlatform(id, url) {
   platWins.set(plat.id, w); w.loadURL(url || plat.url);
   return true;
 }
+// ---- reading "my listings" of a platform in a hidden window of its session ----
+const PL = require('./lib/platforms');
+const wait = (ms) => new Promise(r => setTimeout(r, ms));
+const syncing = new Map();
+async function readUntil(w, def, ms = 30000) {
+  const end = Date.now() + ms; let last = null;
+  while (Date.now() < end) {
+    if (w.isDestroyed()) throw new Error('Okno se zavřelo.');
+    try { last = await w.webContents.executeJavaScript(PL.script(def.read), true); } catch (_) { last = null; }
+    if (last && last.login) throw new Error('Nejsi přihlášený. Klikni na Přihlásit a přihlas se.');
+    if (last && last.ready) return last;
+    await wait(700);
+  }
+  const title = w.isDestroyed() ? '' : w.webContents.getTitle();
+  if (/just a moment|moment|attention|cloudflare|ověř/i.test(title)) throw new Error('Platforma chce ověření. Otevři ji tlačítkem Otevřít, nech ověření projít a zkus to znovu.');
+  throw new Error('Stránku s inzeráty se nepodařilo přečíst. Zkontroluj, že jsi přihlášený.');
+}
+async function readPlatform(plat, def, progress) {
+  prepPlatformSession(plat.id);
+  const w = new BrowserWindow({ show: false, width: 1400, height: 1000, webPreferences: { partition: platPartition(plat.id), contextIsolation: true, sandbox: true, nodeIntegration: false, backgroundThrottling: false } });
+  w.webContents.setUserAgent(CHROME_UA); w.webContents.setAudioMuted(true);
+  w.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  const rows = []; const seen = new Set();
+  const take = (list) => { let n = 0; for (const r of list) { const k = r.id ? 'id:' + r.id : null; if (k && seen.has(k)) continue; if (k) seen.add(k); rows.push(r); n++; } return n; };
+  try {
+    await w.loadURL(def.url).catch(() => {});
+    let page = await readUntil(w, def);
+    if (def.paging === 'scroll') {
+      let stable = 0, count = -1;
+      for (let i = 0; i < 120 && stable < 4; i++) {
+        await w.webContents.executeJavaScript('window.scrollTo(0, document.body.scrollHeight); true', true).catch(() => {});
+        await wait(900); page = await readUntil(w, def, 10000);
+        if (page.rows.length === count) stable++; else { stable = 0; count = page.rows.length; progress(count); }
+      }
+      take(page.rows);
+    } else {
+      take(page.rows); progress(rows.length);
+      for (let p = 1; p < 80; p++) {
+        if (def.paging === 'link') {
+          const next = await w.webContents.executeJavaScript(PL.script(def.next), true).catch(() => null); if (!next) break;
+          await w.loadURL(next).catch(() => {}); page = await readUntil(w, def);
+        } else if (def.paging === 'click') {
+          const sig = JSON.stringify(page.rows.slice(0, 3).map(r => [r.id, r.name, r.size]));
+          const moved = await w.webContents.executeJavaScript(PL.script(def.next), true).catch(() => false); if (!moved) break;
+          let changed = false;
+          for (let t = 0; t < 40; t++) { await wait(500); const q = await readUntil(w, def, 10000); if (JSON.stringify(q.rows.slice(0, 3).map(r => [r.id, r.name, r.size])) !== sig) { page = q; changed = true; break; } }
+          if (!changed) break;
+          await wait(400); page = await readUntil(w, def, 10000);
+        } else break;
+        if (!take(page.rows)) break;
+        progress(rows.length);
+      }
+    }
+    return rows;
+  } finally { if (!w.isDestroyed()) w.destroy(); }
+}
+async function syncPlatform(id) {
+  const plat = platOf(id); const def = PL.defFor(plat);
+  if (!def) throw new Error(`Platformu ${plat.name} zatím neumím číst.`);
+  if (def.pending) throw new Error(def.pending);
+  if (syncing.has(plat.id)) return syncing.get(plat.id);
+  const job = (async () => {
+    const progress = (n) => send('platform:progress', { id: plat.id, count: n });
+    try { const rows = await readPlatform(plat, def, progress); return svc.applyPlatformSync(db, plat.id, rows); }
+    catch (e) { svc.applyPlatformSync(db, plat.id, null, { error: e.message || e }); throw e; }
+    finally { syncing.delete(plat.id); send('data:changed', { what: 'items' }); }
+  })();
+  syncing.set(plat.id, job); return job;
+}
 async function platformStatus() {
   const out = [];
   for (const c of svc.listingChannels(db)) {
     let cookies = 0; try { const host = new URL(c.url).hostname.split('.').slice(-2).join('.'); cookies = (await session.fromPartition(platPartition(c.id)).cookies.get({})).filter(k => String(k.domain).replace(/^\./, '').endsWith(host)).length; } catch (_) {}
-    out.push({ id: c.id, name: c.name, url: c.url, session: cookies > 0, open: !!(platWins.get(c.id) && !platWins.get(c.id).isDestroyed()) });
+    const def = PL.defFor(c);
+    out.push({ id: c.id, name: c.name, url: c.url, session: cookies > 0, open: !!(platWins.get(c.id) && !platWins.get(c.id).isDestroyed()), reader: def ? (def.pending ? 'pending' : 'ready') : 'none', syncing: syncing.has(c.id), listUrl: def ? def.url : null });
   }
   return out;
 }
@@ -514,6 +584,7 @@ function registerIpc() {
   ipcMain.handle('sys:removeReturnPhoto', (_, photoId) => { const r = svc.removeReturnPhoto(db, photoId); if (r) removeFile(imgDir(), r.file); return r && r.ret; });
   ipcMain.handle('sys:platformStatus', () => platformStatus());
   ipcMain.handle('sys:openPlatformFolder', () => { const dir = path.join(app.getPath('documents'), 'Milda platformy'); fs.mkdirSync(dir, { recursive: true }); shell.openPath(dir); return true; });
+  ipcMain.handle('sys:platformSync', (_, id) => syncPlatform(id));
   ipcMain.handle('sys:platformOpen', (_, id, url) => openPlatform(id, url));
   ipcMain.handle('sys:platformLogout', async (_, id) => { const p = platOf(id); const w = platWins.get(p.id); if (w && !w.isDestroyed()) w.close(); await session.fromPartition(platPartition(p.id)).clearStorageData(); svc.addLog(db, 'sklad', `Odhlášeno z platformy ${p.name}`); return platformStatus(); });
   ipcMain.handle('sys:catalogStatus', () => catStatus());

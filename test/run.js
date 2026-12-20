@@ -468,6 +468,41 @@ const throwsMsg = (fn, re) => assert.throws(fn, (e) => re.test(e.message));
     assert.deepEqual(S.getItem(dx, tw2[1]).listed.sort(), [A, B].sort()); assert.equal(S.listingTaskBadge(dx), 1);
     ok('cross-listing: stejný kus převezme inzeráty a vystaví se znovu, poslední kus se jinde stáhne');
   }
+  // ---- 2.3: reading the seller accounts ----
+  {
+    const PL = require('../lib/platforms');
+    assert.deepEqual(['EU43', '45,5', '43 1/3', '43⅓', '42.0', 'O/S', 'XL'].map(PL.normSize), ['43', '45.5', '43 1/3', '43 1/3', '42', 'OS', 'XL']);
+    assert.equal(PL.parsePrice('4 590 Kč'), 459000); assert.equal(PL.parsePrice('EUR 60.00'), 6000); assert.equal(PL.parsePrice('122 €'), 12200);
+    assert.ok(PL.nameScore("Nike Wmns Dunk Low Next Nature 'Blue Tint'", 'Nike Dunk Low Next Nature Blue Tint (W)') >= 0.6);
+    for (const d of PL.DEFS) { if (d.read) new Function('return ' + PL.script(d.read)); if (d.next) new Function('return ' + PL.script(d.next)); }
+    const dp = new Db(':memory:'); S._seed(dp); const P = S.listingChannels(dp); const A = P[0].id;
+    const dunk = S.addItems(dp, { sku: 'DD1873-400', name: "Nike Dunk Low Next Nature Blue Tint (W)", lines: [{ size: '44', qty: 2, purchase_price: '1500' }] });
+    const aj = S.addItems(dp, { sku: 'DC0774-105', name: 'Air Jordan 1 Low Wolf Grey', lines: [{ size: '38', purchase_price: '1500' }] });
+    const shox = S.addItems(dp, { sku: 'bez SKU 1', name: "Nike Shox TL Tattoo Black (Women's)", lines: [{ size: '42', purchase_price: '1500' }] });
+    const old = S.addItems(dp, { sku: 'OLD-1', name: 'Stará bota', lines: [{ size: '41', purchase_price: '1500' }] });
+    S.setItemListings(dp, old[0], [A]); S.setItemListings(dp, dunk[1], [A]);
+    const rows = [
+      { id: 'u1', sku: 'DD1873-400', name: "Nike Wmns Dunk Low Next Nature 'Blue Tint'", size: '44', price: '2 490 Kč', currency: 'CZK' }, // SKU
+      { id: 'c1', name: 'Air Jordan 1 Low Wolf Grey', sku: 'DC0774-105', size: 'EU38', price: 'EUR 60.00', currency: 'EUR' },
+      { id: '5185578', name: "Nike Shox TL Tattoo Black (Women's)", size: '42', price: '75 €', currency: 'EUR' }, // by name
+      { id: 'x', name: 'Neznámá věc', size: '40', price: '1 000 Kč' },
+      { id: 'u2', sku: 'DD1873-400', name: 'Dunk', size: '45', price: '2 490 Kč' }, // size not in stock
+    ];
+    const r = S.applyPlatformSync(dp, A, rows);
+    assert.equal(r.total, 5); assert.equal(r.matched, 3); assert.equal(r.added, 2);
+    assert.deepEqual(r.unmatched.map(u => u.reason), ['produkt jsem ve skladu nenašel', 'tahle velikost není skladem']);
+    assert.deepEqual(r.gone.map(g => g.id), [old[0]]); // marked here, not on the platform any more
+    assert.ok(S.getItem(dp, dunk[1]).listed.includes(A)); assert.equal(S.getItem(dp, dunk[0]).listed.length, 0); // the already-marked piece is the one paired
+    assert.ok(S.getItem(dp, aj[0]).listed.includes(A)); assert.equal(S.getItem(dp, shox[0]).status, 'vystaveno');
+    const ext = dp.get('SELECT ext_id, ext_price, ext_currency FROM item_listings WHERE item_id = ? AND channel_id = ?', aj[0], A); assert.deepEqual({ ...ext }, { ext_id: 'c1', ext_price: 6000, ext_currency: 'EUR' });
+    // qty 2 on one row pairs both pieces; reading again changes nothing
+    S.applyPlatformSync(dp, A, [{ sku: 'DD1873-400', name: 'x', size: '44', qty: 2 }]);
+    assert.ok(S.getItem(dp, dunk[0]).listed.includes(A));
+    const r2 = S.unmarkGone(dp, A, [old[0]]); assert.deepEqual(r2.gone.map(g => g.id).sort(), [aj[0], shox[0]].sort()); // the 2nd reading lacks them; old was unmarked
+    assert.equal(S.getItem(dp, old[0]).status, 'skladem');
+    assert.equal(S.applyPlatformSync(dp, A, null, { error: 'Nejsi přihlášený.' }).error, 'Nejsi přihlášený.'); assert.equal(S.platformSyncReport(dp, A).error, 'Nejsi přihlášený.');
+    ok('platformy: přečtené inzeráty se spárují se skladem podle SKU nebo názvu a velikosti');
+  }
   // ---- picture search helpers (StockX, 360°, GOAT) ----
   {
     const X = require('../lib/stockx');
