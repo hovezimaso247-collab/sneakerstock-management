@@ -235,6 +235,20 @@ function openPlatform(id, url, { quiet = false } = {}) {
     { label: '📌 Tady se zakládá nový inzerát', click: () => { const u = w.webContents.getURL(); const conf = svc.getSettings(db).platformSell || {};
       svc.setSettings(db, { platformSell: { ...conf, [plat.id]: u } }); svc.addLog(db, 'sklad', `${plat.name}: stránka pro nový inzerát ${u}`);
       dialog.showMessageBox(w, { type: 'info', title: 'Uloženo', message: 'Tuhle stránku bude aplikace používat při kontrole SKU.', detail: u }); send('data:changed', { what: 'platforms' }); } },
+    { label: '🎯 Nový inzerát se otevírá tlačítkem', submenu: [
+      { label: '1. Začít: ukážu tlačítko', click: async () => {
+        w.__pickUrl = w.webContents.getURL(); await w.webContents.executeJavaScript(PL.PICK_START_JS, true).catch(() => {});
+        dialog.showMessageBox(w, { type: 'info', title: 'Ukaž tlačítko', message: 'Teď klikni na tlačítko, které otevírá přidání nového inzerátu.', detail: 'Třeba malé okénko vpravo dole nebo zelený obdélník vlevo nahoře. Když se formulář otevírá na víc kliknutí, klikni postupně na všechna. Až uvidíš pole pro hledání produktu, dej v menu 🎯 → 2. Hotovo.' });
+      } },
+      { label: '2. Hotovo, formulář je otevřený', click: async () => {
+        const clicks = (await w.webContents.executeJavaScript(PL.PICK_READ_JS, true).catch(() => [])).filter(c => c.selector).slice(0, 5);
+        if (!w.__pickUrl || !clicks.length) return dialog.showMessageBox(w, { type: 'warning', title: 'Nic nezaznamenáno', message: 'Nejdřív dej 🎯 → 1. Začít a pak klikni na tlačítko na stránce.' });
+        const conf = svc.getSettings(db).platformSell || {};
+        svc.setSettings(db, { platformSell: { ...conf, [plat.id]: { url: w.__pickUrl, clicks } } }); svc.addLog(db, 'sklad', `${plat.name}: naučeno otevření nového inzerátu (${clicks.length} kliknutí)`);
+        w.__pickUrl = null; send('data:changed', { what: 'platforms' });
+        dialog.showMessageBox(w, { type: 'info', title: 'Uloženo', message: `Zapamatováno ${clicks.length === 1 ? '1 kliknutí' : clicks.length + ' kliknutí'}.`, detail: clicks.map((c, i) => `${i + 1}. ${c.text || c.aria || c.selector}`).join('\n') + '\n\nPři kontrole SKU je aplikace zopakuje a pak napíše SKU do hledání.' });
+      } },
+    ] },
     { label: '🛡 Zaseknuté ověření? Zkusit znovu', click: () => resetCheck(plat.id, w) },
   ]));
   w.on('closed', () => { platWins.delete(plat.id); send('data:changed', { what: 'platforms' }); });
@@ -339,9 +353,16 @@ function platformApiKey(id) { const c = (svc.getSettings(db).platformApi || {})[
 
 // ---- SKU check: each SKU in stock typed into the platform's new-listing search; the ones it does not know go on the SKU list ----
 const skuJobs = new Map();
-function sellUrlFor(c) { const own = (svc.getSettings(db).platformSell || {})[c.id]; if (own) return own; const d = PL.defFor(c); return d && d.sellUrl ? d.sellUrl : null; }
-async function checkOneSku(w, url, sku, name) {
-  await loadIn(w, url); await wait(1500);
+function sellFor(c) { const own = (svc.getSettings(db).platformSell || {})[c.id]; if (own) return typeof own === 'string' ? { url: own, clicks: [] } : { url: own.url, clicks: own.clicks || [] }; const d = PL.defFor(c); return d && d.sellUrl ? { url: d.sellUrl, clicks: [] } : null; }
+function sellUrlFor(c) { const s = sellFor(c); return s ? s.url : null; }
+async function checkOneSku(w, sell, sku, name) {
+  await loadIn(w, sell.url); await wait(1500);
+  // the form opens from a button (a pop-up in the corner): press the taught buttons in order
+  for (const [i, step] of sell.clicks.entries()) {
+    let ok = false; for (let t = 0; t < 10 && !ok; t++) { ok = await w.webContents.executeJavaScript(PL.clickJs(step), true).catch(() => false); if (!ok) await wait(600); }
+    if (!ok) throw new Error(`Nenašel jsem tlačítko ${i + 1} pro nový inzerát („${step.text || step.aria || step.selector}“). Nauč ho aplikaci znovu.`);
+    await wait(1200);
+  }
   let input = null;
   for (let t = 0; t < 12 && !(input && input.ok); t++) { input = await w.webContents.executeJavaScript(PL.FIND_INPUT_JS, true).catch(() => null); if (!(input && input.ok)) await wait(700); }
   if (!input || !input.ok) throw new Error('Na stránce pro nový inzerát jsem nenašel vyhledávací pole.');
@@ -359,7 +380,7 @@ async function checkOneSku(w, url, sku, name) {
   return res || { found: false, unsure: true };
 }
 async function checkSkus(id, { all = false } = {}) {
-  const plat = platOf(id); const url = sellUrlFor(plat);
+  const plat = platOf(id); const sell = sellFor(plat); const url = sell && sell.url;
   if (!url) throw new Error(`U ${plat.name} zatím nevím, kde se zakládá nový inzerát. Otevři platformu, jdi na stránku pro nový inzerát a v menu okna klikni na „📌 Tady se zakládá nový inzerát“.`);
   if (skuJobs.has(plat.id)) throw new Error('Kontrola už běží.');
   const list = svc.skusToCheck(db, plat.id, { all });
@@ -369,7 +390,7 @@ async function checkSkus(id, { all = false } = {}) {
     for (const it of list) {
       if (job.stop || w.isDestroyed()) break;
       w.setTitle(`${plat.name} · kontrola SKU ${job.progress.done + 1}/${list.length}: ${it.sku}`);
-      try { const r = await checkOneSku(w, url, it.sku, it.name); if (svc.recordSkuCheck(db, plat.id, { ...it, ...r }) === 'missing') job.progress.missing++; }
+      try { const r = await checkOneSku(w, sell, it.sku, it.name); if (svc.recordSkuCheck(db, plat.id, { ...it, ...r }) === 'missing') job.progress.missing++; }
       catch (e) { if (job.progress.done === 0) { let file = null; try { file = await captureLayout(w, { name: plat.name + ' novy inzerat' }); } catch (_) {} throw new Error(e.message + (file ? ` Stavba stránky je uložená ve složce Milda platformy (${path.basename(file)}), pošli mi ji.` : '')); } }
       job.progress.done++; send('sku:progress', { id: plat.id, ...job.progress });
     }
@@ -383,7 +404,7 @@ async function platformStatus() {
     let cookies = 0; try { const host = new URL(c.url).hostname.split('.').slice(-2).join('.'); cookies = (await session.fromPartition(platPartition(c.id)).cookies.get({})).filter(k => String(k.domain).replace(/^\./, '').endsWith(host)).length; } catch (_) {}
     const def = PL.defFor(c); const apiConf = (svc.getSettings(db).platformApi || {})[c.id];
     out.push({ id: c.id, name: c.name, url: c.url, session: cookies > 0, open: !!platWindow(c.id), reader: def ? (def.pending ? 'pending' : 'ready') : 'none', syncing: syncing.has(c.id), listUrl: def ? def.url : null,
-      api: apiConf && apiConf.keyEnc ? { base: apiConf.base || '', at: apiConf.at, hint: apiConf.hint } : null, sellUrl: sellUrlFor(c), checking: skuJobs.has(c.id) ? skuJobs.get(c.id).progress : null });
+      api: apiConf && apiConf.keyEnc ? { base: apiConf.base || '', at: apiConf.at, hint: apiConf.hint } : null, sellUrl: sellUrlFor(c), sellClicks: (sellFor(c) || { clicks: [] }).clicks.length, checking: skuJobs.has(c.id) ? skuJobs.get(c.id).progress : null });
   }
   return out;
 }

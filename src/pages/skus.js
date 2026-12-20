@@ -20,7 +20,7 @@ async function render(m, st, extra, alive) {
     return `<div class="panel skup">
       <h2>${esc(c.name)} <small>${num(c.skus.length)}</small>${waiting ? ` <span class="pill bad">${num(waiting)} k nahlášení</span>` : ''}</h2>
       <p class="small muted" style="margin-top:-6px">${c.checked ? `Zkontrolováno ${num(c.checked.n)} SKU, naposledy ${when(c.checked.at)}.` : 'Zatím nezkontrolováno.'}
-        ${p.sellUrl ? `Stránka pro nový inzerát: <span class="mono">${esc(p.sellUrl)}</span>` : '<b>Ještě nevím, kde se na platformě zakládá nový inzerát</b> (návod níže).'}</p>
+        ${p.sellUrl ? `Stránka pro nový inzerát: <span class="mono">${esc(p.sellUrl)}</span>${p.sellClicks ? ` · otevírá se tlačítkem (naučeno ${p.sellClicks} ${p.sellClicks === 1 ? 'kliknutí' : 'kliknutí'})` : ''}` : '<b>Ještě nevím, kde se na platformě zakládá nový inzerát</b> (návod níže).'}</p>
       <div class="row" style="flex-wrap:wrap;gap:8px;margin:8px 0">
         ${running ? `<span class="pill" data-prog="${c.id}">${p.checking ? `Kontroluji ${p.checking.done}/${p.checking.total} · chybí ${p.checking.missing}` : 'Spouštím…'}</span><button class="btn sm" data-stop="${c.id}">Zastavit</button>`
           : `<button class="btn sm primary" data-check="${c.id}" ${p.sellUrl && p.session ? '' : 'disabled'}>${ic('sync')}Zkontrolovat SKU</button><button class="btn sm ghost" data-checkall="${c.id}" ${p.sellUrl && p.session ? '' : 'disabled'}>Znovu všechna</button>`}
@@ -42,7 +42,8 @@ async function render(m, st, extra, alive) {
     ${list.length ? list.map(block).join('') : '<div class="panel"><p class="muted">Žádná platforma není zapnutá (Nastavení → Prodejní kanály → Listuji zde).</p></div>'}
     <div class="panel"><h2>Jak kontrola funguje</h2>
       <ol class="howto">
-        <li>Jednou u každé platformy: v <b>Inzeráty → Platformy</b> ji otevři, přejdi na stránku, kde se <b>zakládá nový inzerát</b> (tam, kde se hledá produkt), a v menu okna klikni na <b>📌 Tady se zakládá nový inzerát</b>. U PureKickz a The Beast už adresu znám.</li>
+        <li>Jednou u každé platformy: v <b>Inzeráty → Platformy</b> ji otevři, přejdi na stránku, kde se <b>zakládá nový inzerát</b> (tam, kde se hledá produkt), a v menu okna klikni na <b>📌 Tady se zakládá nový inzerát</b>. U PureKickz a The Beast už adresu znám.<br>
+          <b>Když se nový inzerát otevírá tlačítkem</b> v okénku na stránce (NordicSneakers vpravo dole, Sellect zelený obdélník vlevo nahoře): na té stránce dej v menu okna <b>🎯 Nový inzerát se otevírá tlačítkem → 1. Začít</b>, klikni na to tlačítko, a až se objeví pole pro hledání produktu, dej <b>🎯 → 2. Hotovo</b>. Aplikace si kliknutí zapamatuje a při kontrole ho zopakuje.</li>
         <li>Klikni na <b>Zkontrolovat SKU</b>. Aplikace v okně platformy postupně napíše do vyhledávání každé SKU, které máš skladem a na téhle platformě ještě není zalistované, a podívá se, jestli ho platforma najde. Nic neodesílá.</li>
         <li>Co platforma nenajde, se zapíše sem. „Nejisté“ znamená, že stránka nijak nezareagovala, tak to ověř ručně.</li>
         <li>Pošli obchodu seznam (<b>Kopírovat seznam</b>) a označ <b>Požádáno</b>. Až SKU přidají, klikni na <b>Už jde</b>, nebo spusť kontrolu znovu a samo zmizí.</li>
@@ -81,7 +82,7 @@ async function render(m, st, extra, alive) {
   $$('[data-url]', m).forEach(b => b.onclick = () => {
     const p = pl.get(+b.dataset.url) || {};
     modal(`<h2>Stránka pro nový inzerát · ${esc(p.name || '')}</h2>
-      <p class="small muted">Nejjednodušší je otevřít platformu, přejít na stránku pro nový inzerát a v menu okna kliknout na 📌. Nebo sem adresu vlož.</p>
+      <p class="small muted">Nejjednodušší je otevřít platformu, přejít na stránku pro nový inzerát a v menu okna kliknout na 📌. Když se formulář otevírá tlačítkem v okénku, použij v menu okna 🎯 (1. Začít, klikni na tlačítko, 2. Hotovo). Ruční uložení adresy tady naučené tlačítko zapomene.</p>
       <label>Adresa<input name="url" value="${esc(p.sellUrl || '')}" placeholder="https://…"></label>
       <div class="foot"><button class="btn" data-open style="margin-right:auto">${ic('globe')}Otevřít platformu</button><button class="btn" data-no>Zavřít</button><button class="btn primary" data-save>Uložit</button></div>`, (root, close) => {
       $('[data-no]', root).onclick = close;
