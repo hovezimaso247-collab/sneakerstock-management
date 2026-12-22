@@ -577,6 +577,21 @@ const throwsMsg = (fn, re) => assert.throws(fn, (e) => re.test(e.message));
     assert.throws(() => S.setItemsFields(dz, [z[0]], { bought_at: '31.13.2026' }));
     ok('hromadně stejné datum nákupu');
   }
+  // ---- 2.5.2: ROI ----
+  {
+    const dr = new Db(':memory:'); S._seed(dr); const ch = S.listingChannels(dr)[0].id;
+    const a = S.addItems(dr, { sku: 'DD1391-100', name: 'Panda', lines: [{ size: '42', qty: 2, purchase_price: '2000' }] });
+    S.sellItem(dr, { item_id: a[0], channel_id: ch, price: '3000', fees: '200', date: '2026-12-01' }); // profit 800 on 2000
+    S.sellItem(dr, { item_id: a[1], channel_id: ch, price: '2400', date: '2026-12-02' });              // profit 400 on 2000
+    const st = S.stats(dr, { from: '2026-12-01', to: '2026-12-31' });
+    assert.equal(Math.round(st.totals.roi * 10) / 10, 30); // 1200 / 4000
+    S.saveExpense(dr, { date: '2026-12-05', category: 'Krabice', amount: '1000' });
+    const st2 = S.stats(dr, { from: '2026-12-01', to: '2026-12-31' });
+    assert.equal(Math.round(st2.totals.roiNet * 10) / 10, 4); // (1200-1000)/(4000+1000)
+    assert.ok(st.by.channel[0].roi > 29);
+    const d = S.dashboard(dr, { from: '2026-12-01', to: '2026-12-31' }); assert.equal(Math.round(d.totals.roi), 30);
+    ok('ROI ve statistikách a v přehledu (i po nákladech)');
+  }
   // ---- picture search helpers (StockX, 360°, GOAT) ----
   {
     const X = require('../lib/stockx');

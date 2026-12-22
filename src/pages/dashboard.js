@@ -16,8 +16,9 @@ async function render(m, st, extra, alive) {
       <div class="kpi lead"><span>Hodnota skladu</span><b>${kc0(D.stock.value)}</b><em>${num(D.stock.count)} ks skladem · ${num(D.stock.listed)} vystaveno</em></div>
       <div class="kpi"><span>Tržby za období</span><b>${kc0(t.revenue)}</b><em>${num(t.count)} prodejů</em></div>
       <div class="kpi"><span>Čistý zisk za období</span><b>${signKc0(t.profit)}</b><em>marže ${pct(t.margin)}${t.noPurchase ? ` · ${t.noPurchase} bez nákupní ceny` : ''}</em></div>
+      <div class="kpi"><span>ROI za období</span><b>${pct(t.roi)}</b><em>${t.roiCost ? `na ${kc0(t.roiCost)} vložených do zboží` : 'chybí nákupní ceny'}${t.roiCost + D.expenses.total > 0 && D.expenses.total ? ` · po nákladech ${pct((t.roiProfit - D.expenses.total) / (t.roiCost + D.expenses.total) * 100)}` : ''}</em></div>
       <div class="kpi"><span>Zisk po nákladech</span><b>${signKc0(t.profit - D.expenses.total)}</b><em>náklady ${kc(D.expenses.total)} · <a href="#" data-go="expenses" style="color:var(--accent)">zobrazit</a></em></div>
-      <div class="kpi"><span>Tento měsíc</span><b>${kc0(D.month.revenue)}</b><em>zisk ${kc(D.month.profit)}${D.expenses.month ? `, po nákladech ${kc(D.month.profit - D.expenses.month)}` : ''} · ${num(D.month.count)} prodejů</em></div>
+      <div class="kpi"><span>Tento měsíc</span><b>${kc0(D.month.revenue)}</b><em>zisk ${kc(D.month.profit)}${D.month.roi != null ? `, ROI ${pct(D.month.roi)}` : ''}${D.expenses.month ? `, po nákladech ${kc(D.month.profit - D.expenses.month)}` : ''} · ${num(D.month.count)} prodejů</em></div>
       <div class="kpi"><span>Vratky</span><b>${num(D.returns.open)} otevřených</b><em>míra vratek ${pct(D.returns.rate)} (${num(D.returns.count)})</em></div>
       ${D.unpaid ? `<div class="kpi"><span>K vyplacení vlastníkům</span><b>${kc0(D.unpaid)}</b><em><a href="#" data-unpaid style="color:var(--accent)">zobrazit prodeje</a></em></div>` : ''}
     </div>

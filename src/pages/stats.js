@@ -7,7 +7,7 @@ const MN = ['led', 'úno', 'bře', 'dub', 'kvě', 'čvn', 'čvc', 'srp', 'zář'
 const label = (unit, k) => unit === 'month' ? `${MN[+k.slice(5, 7) - 1]} ${k.slice(2, 4)}` : unit === 'week' ? `od ${+k.slice(8, 10)}. ${+k.slice(5, 7)}.` : `${+k.slice(8, 10)}. ${+k.slice(5, 7)}.`;
 const TABS = [['channel', 'Platformy'], ['brand', 'Značky'], ['product', 'Modely'], ['size', 'Velikosti'], ['condition', 'Stav zboží'], ['warehouse', 'Sklady'], ['paidTo', 'Kam šly peníze']];
 const HEAD = { channel: 'Platforma', brand: 'Značka', product: 'Model', size: 'Velikost', condition: 'Stav zboží', warehouse: 'Sklad', paidTo: 'Kam šly peníze' };
-const COLS = [['count', 'Prodeje', 'n'], ['revenue', 'Tržby', 'kc'], ['profit', 'Zisk', 'kc'], ['margin', 'Marže', 'pct'], ['avgPrice', 'Prům. cena', 'kc'], ['avgDays', 'Prům. doba prodeje', 'd'], ['returnRate', 'Vratky', 'pct']];
+const COLS = [['count', 'Prodeje', 'n'], ['revenue', 'Tržby', 'kc'], ['profit', 'Zisk', 'kc'], ['margin', 'Marže', 'pct'], ['roi', 'ROI', 'pct'], ['avgPrice', 'Prům. cena', 'kc'], ['avgDays', 'Prům. doba prodeje', 'd'], ['returnRate', 'Vratky', 'pct']];
 
 // change against the period before: ▲ 12 % (green when better)
 function delta(cur, prev, { lowerIsBetter = false, points = false } = {}) {
@@ -34,6 +34,7 @@ async function render(m, st, extra, alive) {
       ${kpi('Tržby', kc0(T.revenue), delta(T.revenue, P.revenue), '', true)}
       ${kpi('Zisk', kc0(T.profit), delta(T.profit, P.profit), T.noPurchase ? `${num(T.noPurchase)} bez nákupní ceny` : '')}
       ${kpi('Marže', pct(T.margin), delta(T.margin, P.margin, { points: true }))}
+      ${kpi('ROI', pct(T.roi), delta(T.roi, P.roi, { points: true }), T.roiCost ? `zisk na ${kc0(T.roiCost)} vložených do zboží` : '')}
       ${kpi('Prodaných kusů', num(T.count), delta(T.count, P.count))}
       ${kpi('Průměrná prodejní cena', kc0(T.avgPrice), delta(T.avgPrice, P.avgPrice))}
       ${kpi('Průměrný zisk na kus', T.avgProfit == null ? '–' : kc0(T.avgProfit), delta(T.avgProfit, P.avgProfit))}
@@ -41,6 +42,7 @@ async function render(m, st, extra, alive) {
       ${kpi('Vratky', pct(T.returnRate), delta(T.returnRate, P.returnRate, { lowerIsBetter: true, points: true }), `${num(T.returned)} ks`)}
       ${kpi('Náklady', kc0(T.expenses), delta(T.expenses, P.expenses, { lowerIsBetter: true }))}
       ${kpi('Zisk po nákladech', kc0(T.net), delta(T.net, P.net))}
+      ${kpi('ROI po nákladech', pct(T.roiNet), delta(T.roiNet, P.roiNet, { points: true }), 'zboží i náklady dohromady')}
     </div>
     <div class="panel"><h2>Tržby a zisk <small>po ${S.series.unit === 'day' ? 'dnech' : S.series.unit === 'week' ? 'týdnech' : 'měsících'}</small><span class="sp"></span>
       <span class="legend"><i class="lg a"></i>tržby <i class="lg b"></i>zisk</span></h2><div id="ch"></div></div>
