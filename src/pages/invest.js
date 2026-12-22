@@ -121,20 +121,68 @@ function t212Dialog(done) {
     const S = await sys('t212Status');
     $('[data-b]', root).innerHTML = `<h2>Trading 212</h2>
       <p class="small">Aplikace načte tvoje otevřené pozice z Trading 212: množství, průměrnou nákupní cenu a aktuální cenu tak, jak je ukazuje Trading 212. Investice, které tu ještě nemáš, se založí samy.</p>
-      <p class="small muted">API klíč vytvoříš v aplikaci Trading 212: Nastavení → API (Beta) → Vygenerovat klíč. Stačí oprávnění na čtení portfolia a účtu, obchodování nepovoluj. Klíč i secret se uloží zašifrovaně ve Windows. Nikomu je neposílej. Trading 212 dává API jen pro účty Invest a Stocks ISA, krypto se přes něj nenačte (u krypta zůstávají ceny z Yahoo Finance nebo ruční cena).</p>
+      <p class="small">Načte se: stav účtu (hodnota, hotovost, zisk), všechny tvoje obchody jako nákupy a prodeje (každý jen jednou), dividendy a otevřené pozice s průměrnou a aktuální cenou.</p>
+      <p class="small muted">API klíč vytvoříš v aplikaci Trading 212: Nastavení → API (Beta) → Vygenerovat klíč. Povol jen čtení: účet, portfolio a historie (objednávky, dividendy). Obchodování nepovoluj, aplikace nic nenakupuje ani neprodává. Klíč i secret se uloží zašifrovaně ve Windows. Nikomu je neposílej. Trading 212 dává API jen pro účty Invest a Stocks ISA, krypto se přes něj nenačte (u krypta zůstávají ceny z Yahoo Finance nebo ruční cena).</p>
       ${S.connected ? `<p><span class="pill ok">Propojeno ${esc(S.hint)}</span>${S.lastSync ? ` <span class="muted small">naposledy ${C.fmtDateTime(S.lastSync)}</span>` : ''}</p>` : ''}
       <div class="form"><label class="f">API klíč<input type="password" name="key" autocomplete="off" placeholder="${S.connected ? 'nový klíč (přepíše uložený)' : ''}"></label><label class="f">API secret<input type="password" name="secret" autocomplete="off"></label></div>
-      <div class="foot">${S.connected ? '<button class="btn danger ghost" data-rm>Odpojit</button>' : ''}<span class="sp"></span><button class="btn" data-close>Zavřít</button>${S.connected ? `<button class="btn" data-sync>${ic('sync')}Načíst pozice</button>` : ''}<button class="btn primary" data-save>Uložit a načíst</button></div>`;
+      <div class="foot">${S.connected ? '<button class="btn danger ghost" data-rm>Odpojit</button>' : ''}<span class="sp"></span><button class="btn" data-close>Zavřít</button>${S.connected ? `<button class="btn ghost" data-full title="Projde celou historii obchodů znovu">Celá historie znovu</button><button class="btn" data-sync>${ic('sync')}Načíst</button>` : ''}<button class="btn primary" data-save>Uložit a načíst</button></div>`;
     $('[data-close]', root).onclick = close;
     const rm = $('[data-rm]', root); if (rm) rm.onclick = async () => { await sys('t212Save', { remove: true }); toast('Odpojeno'); close(); done(); };
-    const sync = async () => { try { const r = await sys('t212Sync'); toast(`Trading 212: ${r.count} pozic${r.created ? `, nově založeno ${r.created}` : ''}`); close(); done(); } catch (e) { toast(e.message || String(e), true); } };
-    const sb = $('[data-sync]', root); if (sb) sb.onclick = sync;
-    $('[data-save]', root).onclick = async () => { const d = formData(root); if (!d.key && S.connected) return sync(); try { await sys('t212Save', d); await sync(); } catch (e) { toast(e.message || String(e), true); } };
+    const sync = async (full) => { $$('.foot .btn', root).forEach(b => { b.disabled = true; }); toast('Načítám z Trading 212… první načtení historie může trvat i pár minut.');
+      try { const r = await sys('t212Sync', { full: !!full }); toast(`Trading 212: ${r.count} pozic, ${r.trades} nových obchodů${r.dividends ? `, ${r.dividends} dividend` : ''}${r.created ? `, nově založeno ${r.created} investic` : ''}`); close(); done(); }
+      catch (e) { toast(e.message || String(e), true); $$('.foot .btn', root).forEach(b => { b.disabled = false; }); } };
+    const sb = $('[data-sync]', root); if (sb) sb.onclick = () => sync(false);
+    const fb = $('[data-full]', root); if (fb) fb.onclick = () => sync(true);
+    $('[data-save]', root).onclick = async () => { const d = formData(root); if (!d.key && S.connected) return sync(false); try { await sys('t212Save', d); await sync(false); } catch (e) { toast(e.message || String(e), true); } };
   });
+}
+// goals: monthly contributions and long-term targets
+function goalDialog(g, assets, done) {
+  const isNew = !g; g = g || { kind: 'monthly', scope: 'all', currency: 'CZK', measure: 'value' };
+  modal(`<h2>${isNew ? 'Nový cíl investic' : 'Upravit cíl'}</h2>
+    <div class="tabs2" style="margin:0 0 12px"><button data-k="monthly" class="${g.kind === 'monthly' ? 'on' : ''}">Měsíční vklad</button><button data-k="long" class="${g.kind === 'long' ? 'on' : ''}">Dlouhodobý cíl</button></div>
+    <input type="hidden" name="kind" value="${g.kind}">
+    <div class="form three">
+      <label class="f wide">Název <span class="muted small">(nepovinné)</span><input type="text" name="name" value="${esc(g.name || '')}" placeholder="např. Pravidelná investice, Milion do 40"></label>
+      <label class="f">Čeho se týká<select name="scope">${opts([['all', 'Celé portfolio'], ['etf', 'ETF'], ['crypto', 'Krypto'], ['asset', 'Jedna investice']], g.scope)}</select></label>
+      <label class="f" data-asset>Investice<select name="asset_id">${assets.map(a => `<option value="${a.id}" ${a.id === g.asset_id ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select></label>
+      <label class="f"><span data-amt>${g.kind === 'long' ? 'Cílová částka' : 'Částka každý měsíc'}</span><input type="text" name="amount" inputmode="decimal" value="${g.amount ? String(g.amount / 100).replace('.', ',') : ''}"></label>
+      <label class="f">Měna<select name="currency">${opts([['CZK', 'Kč'], ['EUR', '€']], g.currency)}</select></label>
+      <label class="f" data-long>Měřit<select name="measure">${opts([['value', 'Hodnotu investic'], ['invested', 'Vložené peníze']], g.measure)}</select></label>
+      <label class="f" data-long>Do kdy<input type="date" name="deadline" value="${esc(g.deadline || '')}"></label>
+      <label class="f" data-month>Plním od<input type="date" name="start" value="${esc(g.start || C.isoDay().slice(0, 8) + '01')}"></label>
+    </div>
+    <div class="foot">${isNew ? '' : `<button class="btn danger ghost" data-del>${ic('trash')}Smazat</button>`}<span class="sp"></span><button class="btn" data-close>Zrušit</button><button class="btn primary" data-save>${isNew ? 'Přidat' : 'Uložit'}</button></div>`, (root, close) => {
+    const upd = () => { const k = $('[name=kind]', root).value; $$('[data-long]', root).forEach(x => { x.style.display = k === 'long' ? '' : 'none'; }); $$('[data-month]', root).forEach(x => { x.style.display = k === 'monthly' ? '' : 'none'; });
+      $('[data-amt]', root).textContent = k === 'long' ? 'Cílová částka' : 'Částka každý měsíc'; $('[data-asset]', root).style.display = $('[name=scope]', root).value === 'asset' ? '' : 'none'; };
+    $$('[data-k]', root).forEach(b => b.onclick = () => { $('[name=kind]', root).value = b.dataset.k; $$('[data-k]', root).forEach(x => x.classList.toggle('on', x === b)); upd(); });
+    $('[name=scope]', root).onchange = upd; upd();
+    $('[data-close]', root).onclick = close;
+    onSave($('[data-save]', root), async () => { await call('saveInvGoal', { ...(isNew ? {} : { id: g.id }), ...formData(root) }); toast('Uloženo'); close(); done(); });
+    const d = $('[data-del]', root); if (d) d.onclick = async () => { if (await confirmBox('Smazat cíl?', '', { ok: 'Smazat', danger: true })) { await call('deleteInvGoal', g.id); close(); done(); } };
+  });
+}
+const MN = ['led', 'úno', 'bře', 'dub', 'kvě', 'čvn', 'čvc', 'srp', 'zář', 'říj', 'lis', 'pro'];
+function goalsPanel(G) {
+  // amounts are in Kč; a € goal shows them in € at the same rate
+  const gm = (g, v) => v == null ? '–' : g.currency === 'EUR' && g.targetCzk ? money(v / (g.targetCzk / (g.amount / 100)), 'EUR', 0) : czk(v);
+  return `<div class="panel"><h2>Cíle investic <span class="sp"></span><button class="btn sm" id="newgoal">${ic('plus')}Cíl</button></h2>
+    ${G.length ? `<div class="igoals">${G.map(g => g.kind === 'monthly' ? `<div class="igoal ${g.done >= (g.targetCzk || Infinity) - 0.5 ? 'met' : ''}" data-goal="${g.id}">
+        <div class="row"><span class="pill">Měsíčně</span><b class="sp">${esc(g.label)}</b>${g.streak ? `<span class="small up">🔥 ${g.streak} ${g.streak === 1 ? 'měsíc' : g.streak < 5 ? 'měsíce' : 'měsíců'} v řadě</span>` : ''}</div>
+        <div class="gbar"><i style="width:${g.pct}%"></i></div>
+        <div class="row small" style="justify-content:space-between"><span>tento měsíc <b>${gm(g, g.done)}</b> z ${gm(g, g.targetCzk)}</span><span class="${g.left ? 'down' : 'up'}">${g.left ? `chybí ${gm(g, g.left)} · ${g.daysLeft} dní do konce měsíce` : 'splněno ✓'}</span></div>
+        <div class="mdots">${g.months.map(x => `<span class="${x.met ? 'ok' : x.month === new Date().toISOString().slice(0, 7) ? 'now' : 'no'}" title="${MN[+x.month.slice(5) - 1]} ${x.month.slice(0, 4)}: ${gm(g, x.amount)}">${MN[+x.month.slice(5) - 1]}</span>`).join('')}</div></div>`
+      : `<div class="igoal ${g.left === 0 ? 'met' : ''}" data-goal="${g.id}">
+        <div class="row"><span class="pill warn">Dlouhodobě</span><b class="sp">${esc(g.label)}</b>${g.late ? '<span class="pill bad">po termínu</span>' : ''}</div>
+        <div class="gbar"><i style="width:${g.pct}%"></i></div>
+        <div class="row small" style="justify-content:space-between"><span>${g.measure === 'invested' ? 'vloženo' : 'hodnota'} <b>${gm(g, g.current)}</b> z ${gm(g, g.targetCzk)} (${g.pct.toFixed(0)} %)</span><span>${g.deadline ? 'do ' + C.fmtDate(g.deadline) : 'bez termínu'}</span></div>
+        <div class="small muted" style="margin-top:6px">${g.left ? `chybí ${gm(g, g.left)}${g.perMonth ? ` · potřeba zhruba <b>${gm(g, g.perMonth)}</b> měsíčně` : ''}` : 'Cíl je splněný 🎉'}</div></div>`).join('')}</div>`
+    : '<p class="muted small">Nastav si, kolik chceš investovat každý měsíc (celkem, do ETF, do krypta nebo do jedné investice) a dlouhodobé cíle (třeba hodnota portfolia do určitého data). Aplikace hlídá, jestli je plníš.</p>'}</div>`;
 }
 async function render(m, st, extra, alive) {
   st.view = st.view || 'all';
-  const D = await api.call('investments'); if (!alive()) return;
+  const [D, TS, DV, G] = await Promise.all([api.call('investments'), sys('t212Status').catch(() => ({})), api.call('dividends'), api.call('invGoals')]); if (!alive()) return;
+  const TSum = TS.summary; const wm = (v) => v == null ? '–' : v.toLocaleString('cs-CZ', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' ' + (TSum && TSum.currency === 'EUR' ? '€' : TSum ? TSum.currency : '');
   const assets = D.rows; const T = D.total;
   const hist = D.history; const key = st.view === 'all' ? ['value', 'invested'] : [st.view, st.view + 'In'];
   m.innerHTML = `
@@ -146,6 +194,12 @@ async function render(m, st, extra, alive) {
       <div class="kpi"><span>ETF</span><b>${czk(D.etf.value)}</b><em class="${cls(D.etf.gain)}">${sczk(D.etf.gain)} (${pct(D.etf.gainPct)})</em></div>
       <div class="kpi"><span>Krypto</span><b>${czk(D.crypto.value)}</b><em class="${cls(D.crypto.gain)}">${sczk(D.crypto.gain)} (${pct(D.crypto.gainPct)})</em></div>
     </div>
+    ${assets.length ? goalsPanel(G) : ''}
+    ${TSum ? `<div class="panel"><h2>Účet Trading 212 <small>${TS.lastSync ? 'načteno ' + C.fmtDateTime(TS.lastSync) : ''}</small></h2><div class="kpis" style="margin:0">
+      <div class="kpi"><span>Celková hodnota</span><b>${wm(TSum.total)}</b><em>hotovost ${wm(TSum.cash)}</em></div>
+      <div class="kpi"><span>Investice</span><b>${wm(TSum.value)}</b><em>vloženo ${wm(TSum.cost)}</em></div>
+      <div class="kpi"><span>Nerealizovaný zisk</span><b class="${cls(TSum.unrealized)}">${wm(TSum.unrealized)}</b><em>${TSum.cost ? pct(TSum.unrealized / TSum.cost * 100) : ''}</em></div>
+      <div class="kpi"><span>Realizovaný zisk</span><b class="${cls(TSum.realized)}">${wm(TSum.realized)}</b><em>dividendy letos ${DV.year && DV.year.s ? wm(DV.year.s) : '–'}</em></div></div></div>` : ''}
     ${D.missingFx.length ? `<p class="small down">Chybí kurz ${D.missingFx.join(', ')} na Kč. Klikni na Aktualizovat ceny.</p>` : ''}
     ${assets.length ? `
     <div class="panel"><h2>Hodnota a vloženo v čase <span class="sp"></span><span class="tabs2" style="margin:0">${[['all', 'Vše'], ['etf', 'ETF'], ['crypto', 'Krypto']].map(([k, l]) => `<button data-view="${k}" class="${st.view === k ? 'on' : ''}">${l}</button>`).join('')}</span></h2>
@@ -158,6 +212,8 @@ async function render(m, st, extra, alive) {
       </tbody></table></div>
       <div class="panel"><h2>Rozložení</h2><div class="list">${assets.filter(a => a.value > 0).sort((x, y) => y.value - x.value).map(a => `<div class="li" style="display:block"><div class="row" style="justify-content:space-between"><span>${esc(a.name)}</span><b>${T.value ? Math.round(a.value / T.value * 100) : 0} %</b></div><div class="bar-h"><i style="width:${T.value ? a.value / T.value * 100 : 0}%;${a.kind === 'crypto' ? 'background:var(--orange)' : ''}"></i></div></div>`).join('') || '<p class="muted small">Zatím bez hodnoty.</p>'}</div></div>
     </div>
+    ${DV.rows.length ? `<div class="panel"><h2>Dividendy <small>${num(DV.rows.length)}</small></h2><div class="tablewrap" style="max-height:260px"><table class="t"><thead><tr><th>Vyplaceno</th><th>Investice</th><th>Typ</th><th class="n">Částka</th></tr></thead><tbody>
+      ${DV.rows.map(d => `<tr><td>${C.fmtDate(d.paid_on)}</td><td>${esc(d.name || d.ticker || '')}</td><td class="small">${esc(d.type || '')}</td><td class="n">${d.amount.toLocaleString('cs-CZ', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${esc(d.currency || '')}</td></tr>`).join('')}</tbody></table></div></div>` : ''}
     <div class="panel"><h2>Nákupy a prodeje <small>${num(D.txs.length)}</small></h2>${D.txs.length ? `<div class="tablewrap"><table class="t"><thead><tr><th>Datum</th><th>Investice</th><th>Typ</th><th class="n">Množství</th><th class="n">Cena za kus</th><th class="n">Celkem</th><th class="n">V Kč</th></tr></thead><tbody>
       ${D.txs.map(t => { const tot = t.qty * t.price + (t.type === 'sell' ? -t.fees : t.fees); return `<tr class="click" data-tx="${t.id}"><td>${C.fmtDate(t.date)}</td><td>${esc(t.asset_name)}</td><td><span class="pill ${t.type === 'sell' ? 'warn' : 'ok'}">${t.type === 'sell' ? 'Prodej' : 'Nákup'}</span></td>
         <td class="n">${q(t.qty)}</td><td class="n">${q(t.price, 4)} ${esc(t.currency)}</td><td class="n">${q(tot, 2)} ${esc(t.currency)}</td><td class="n">${t.fx_rate ? czk(tot * t.fx_rate) : '–'}</td></tr>`; }).join('')}
@@ -175,6 +231,8 @@ async function render(m, st, extra, alive) {
   $$('[data-view]', m).forEach(b => b.onclick = () => { st.view = b.dataset.view; rerender(); });
   $$('[data-asset]', m).forEach(tr => tr.onclick = () => detailDialog(+tr.dataset.asset, assets, rerender));
   $('#t212', m).onclick = () => t212Dialog(rerender);
+  const ng = $('#newgoal', m); if (ng) ng.onclick = () => goalDialog(null, assets, rerender);
+  $$('[data-goal]', m).forEach(x => x.onclick = () => goalDialog(G.find(g => g.id === +x.dataset.goal), assets, rerender));
   $$('[data-tx]', m).forEach(tr => tr.onclick = () => txDialog(assets, D.txs.find(t => t.id === +tr.dataset.tx), rerender));
   // prices once a day by themselves
   if (assets.some(a => a.symbol) && !st.autoDone) { st.autoDone = true; const last = assets.map(a => a.price_at).filter(Boolean).sort().pop(); if (!last || Date.now() - Date.parse(last) > 12 * 3600e3) sys('invRefresh').then(rerender).catch(() => {}); }

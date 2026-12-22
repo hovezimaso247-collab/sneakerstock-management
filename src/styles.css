@@ -324,3 +324,16 @@ button.pill.tg:hover { filter: brightness(1.25); }
 .sres .sym { font-weight: 700; font-family: ui-monospace, Consolas, monospace; }
 .sres .nm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sres .ex { color: var(--muted); font-size: 12px; text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* investment goals */
+.igoals { display: grid; grid-template-columns: repeat(auto-fill, minmax(380px, 1fr)); gap: 12px; }
+.igoal { background: var(--surface2); border-radius: 12px; padding: 12px 14px; cursor: pointer; border: 1px solid transparent; }
+.igoal:hover { border-color: var(--line2); }
+.igoal .row { gap: 8px; align-items: center; }
+.igoal .gbar { height: 8px; border-radius: 5px; background: rgba(0,0,0,.25); margin: 10px 0 6px; overflow: hidden; }
+.igoal .gbar i { display: block; height: 100%; background: var(--accent); border-radius: 5px; }
+.igoal.met .gbar i { background: var(--green); }
+.mdots { display: flex; gap: 6px; margin-top: 10px; }
+.mdots span { font-size: 11px; padding: 2px 7px; border-radius: 6px; background: rgba(0,0,0,.25); color: var(--muted); }
+.mdots .ok { background: color-mix(in srgb, var(--green) 25%, transparent); color: var(--green); }
+.mdots .no { background: color-mix(in srgb, var(--red) 18%, transparent); color: var(--red); }
+.mdots .now { border: 1px dashed var(--line2); }

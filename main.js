@@ -567,21 +567,61 @@ function t212Save({ key, secret, remove }) {
   svc.setSettings(db, { t212: { keyEnc: safeStorage.encryptString(key).toString('base64'), secretEnc: safeStorage.encryptString(secret).toString('base64'), hint: '…' + key.slice(-4), at: new Date().toISOString() } });
   return { connected: true };
 }
-async function t212Sync() {
-  const auth = t212Auth(); if (!auth) throw new Error('Nejdřív propoj Trading 212 (API klíč a secret).');
-  const r = await net.fetch(T212 + '/equity/positions', { headers: { Authorization: auth, Accept: 'application/json' } });
-  if (r.status === 401) throw new Error('Trading 212 odmítl API klíč. Zkontroluj klíč a secret.');
-  if (r.status === 403) throw new Error('API klíč Trading 212 nemá oprávnění na portfolio (při vytváření klíče zaškrtni Portfolio).');
-  if (r.status === 429) throw new Error('Trading 212: moc požadavků, zkus to za chvíli.');
-  if (!r.ok) throw new Error(`Trading 212 odpověděl chybou ${r.status}.`);
-  const list = await r.json();
-  const positions = (Array.isArray(list) ? list : []).map(p => ({ ticker: p.instrument && p.instrument.ticker, name: (p.instrument && p.instrument.name) || (p.instrument && p.instrument.ticker), isin: p.instrument && p.instrument.isin, currency: p.instrument && p.instrument.currency,
-    qty: p.quantity, avg: p.averagePricePaid, price: p.currentPrice, value: p.walletImpact && p.walletImpact.currentValue, cost: p.walletImpact && p.walletImpact.totalCost, wallet: p.walletImpact && p.walletImpact.currency, createdAt: p.createdAt })).filter(p => p.ticker);
-  const fxFor = (cur, date) => svc.cachedRate(db, cur, date) || (db.get('SELECT rate FROM fx_rates WHERE currency = ? ORDER BY date DESC LIMIT 1', cur) || {}).rate || null;
-  const res = svc.storeT212(db, positions, { fxFor }); svc.setSettings(db, { t212Sync: new Date().toISOString() });
-  return { ...res, count: positions.length };
+// GET with the account's rate limits respected: on 429 wait until the limit resets (header x-ratelimit-reset, seconds since epoch)
+async function t212Get(pathOrUrl, auth) {
+  for (let attempt = 0; attempt < 6; attempt++) {
+    const url = pathOrUrl.startsWith('http') ? pathOrUrl : pathOrUrl.startsWith('/api/v0') ? 'https://live.trading212.com' + pathOrUrl : T212 + pathOrUrl;
+    const r = await net.fetch(url, { headers: { Authorization: auth, Accept: 'application/json' } });
+    if (r.status === 429) { const reset = Number(r.headers.get('x-ratelimit-reset')); const ms = reset ? Math.max(1000, reset * 1000 - Date.now() + 300) : 5000 * (attempt + 1); await wait(Math.min(ms, 65000)); continue; }
+    if (r.status === 401) throw new Error('Trading 212 odmítl API klíč. Zkontroluj klíč a secret.');
+    if (r.status === 403) throw new Error('API klíč Trading 212 nemá potřebné oprávnění. Při vytváření klíče povol čtení účtu, portfolia a historie (obchodování nepovoluj).');
+    if (!r.ok) throw new Error(`Trading 212 odpověděl chybou ${r.status}.`);
+    return r.json();
+  }
+  throw new Error('Trading 212: moc požadavků, zkus to za chvíli.');
 }
-const t212Status = () => { const c = svc.getSettings(db).t212 || {}; return { connected: !!c.keyEnc, hint: c.hint || '', lastSync: svc.getSettings(db).t212Sync || null }; };
+// pages of a history list, newest first; stops at the first item already in the app unless full
+async function t212Pages(path, auth, { known, full, max = 60, progress }) {
+  const out = []; let next = path;
+  for (let p = 0; next && p < max; p++) {
+    const d = await t212Get(next, auth); const items = (d && d.items) || []; let stop = false;
+    for (const it of items) { if (!full && known(it)) { stop = true; break; } out.push(it); }
+    if (progress) progress(out.length);
+    if (stop || !d.nextPagePath) break; next = d.nextPagePath;
+  }
+  return out;
+}
+let t212Running = null;
+async function t212Sync({ full = false } = {}) {
+  if (t212Running) return t212Running;
+  const job = (async () => {
+    const auth = t212Auth(); if (!auth) throw new Error('Nejdřív propoj Trading 212 (API klíč a secret).');
+    const fxFor = (cur, date) => svc.cachedRate(db, cur, date) || (db.get('SELECT rate FROM fx_rates WHERE currency = ? AND date <= ? ORDER BY date DESC LIMIT 1', cur, date) || db.get('SELECT close AS rate FROM inv_fx WHERE currency = ? AND date <= ? ORDER BY date DESC LIMIT 1', cur, date) || {}).rate || null;
+    const progress = (what, n) => send('invest:progress', { what, n });
+    // account summary
+    const sum = await t212Get('/equity/account/summary', auth);
+    svc.setSettings(db, { t212Summary: { currency: sum.currency, total: sum.totalValue, cash: sum.cash && sum.cash.availableToTrade, inPies: sum.cash && sum.cash.inPies, value: sum.investments && sum.investments.currentValue, cost: sum.investments && sum.investments.totalCost, unrealized: sum.investments && sum.investments.unrealizedProfitLoss, realized: sum.investments && sum.investments.realizedProfitLoss, at: new Date().toISOString() } });
+    // trades: filled orders → purchases and sales
+    const first = !db.get('SELECT 1 FROM inv_tx WHERE ext_ref IS NOT NULL LIMIT 1');
+    const orders = await t212Pages('/equity/history/orders?limit=50', auth, { full: full || first, known: (it) => it.fill && it.fill.id != null && svc.knownFill(db, 't212:' + it.fill.id), progress: (n) => progress('orders', n) });
+    const fills = orders.map(INV.t212Fill).filter(Boolean);
+    const tr = svc.storeT212Fills(db, fills.reverse(), { fxFor });
+    // dividends
+    let div = 0; try { const ds = await t212Pages('/equity/history/dividends?limit=50', auth, { full: full || first, known: (it) => svc.knownDividend(db, it.reference), progress: (n) => progress('dividends', n) });
+      div = svc.storeT212Dividends(db, ds.map(d => ({ ref: d.reference, ticker: d.ticker, name: d.instrument && d.instrument.name, paidOn: String(d.paidOn).slice(0, 10), amount: d.amount, currency: d.currency || sum.currency, amountEur: d.amountInEuro, type: d.type }))); } catch (_) { /* dividends are optional */ }
+    // open positions: broker's quantity, average and current price
+    const list = await t212Get('/equity/positions', auth);
+    const positions = (Array.isArray(list) ? list : []).map(INV.t212Position).filter(Boolean);
+    const res = svc.storeT212(db, positions, { fxFor });
+    // tickers no longer held: drop the broker's position figures
+    const held = new Set(positions.map(p => p.ticker)); for (const a of db.all('SELECT id, t212_ticker FROM inv_assets WHERE t212_ticker IS NOT NULL AND t212_at IS NOT NULL')) if (!held.has(a.t212_ticker)) db.run('UPDATE inv_assets SET t212_qty = 0, t212_value = 0, t212_cost = 0 WHERE id = ?', a.id);
+    svc.setSettings(db, { t212Sync: new Date().toISOString() });
+    svc.addLog(db, 'sklad', `Trading 212: ${positions.length} pozic, ${tr.added} nových obchodů, ${div} dividend`);
+    return { ...res, count: positions.length, trades: tr.added, dividends: div, created: res.created + tr.created };
+  })();
+  t212Running = job; try { return await job; } finally { t212Running = null; }
+}
+const t212Status = () => { const st = svc.getSettings(db); const c = st.t212 || {}; return { connected: !!c.keyEnc, hint: c.hint || '', lastSync: st.t212Sync || null, summary: c.keyEnc ? st.t212Summary || null : null }; };
 async function invSearch(q) { return INV.parseSearch(await yget(INV.searchUrl(q))); }
 async function invLookup(symbol) { const p = INV.parseChart(await yget(INV.chartUrl(symbol, '5d', '1d'))); return { currency: p.currency, price: p.price, name: p.name }; }
 
@@ -867,7 +907,7 @@ function registerIpc() {
     try {
       let r = svc[method](db, ...args);
       // encrypted keys never leave the main process
-      if (r && typeof r === 'object' && (method === 'getSettings' || method === 'setSettings')) { r = { ...r }; delete r.platformApi; delete r.labels; delete r.t212; if (r.cloudflare) { r.cloudflare = { ...r.cloudflare }; delete r.cloudflare.tokenEnc; } }
+      if (r && typeof r === 'object' && (method === 'getSettings' || method === 'setSettings')) { r = { ...r }; delete r.platformApi; delete r.labels; delete r.t212; delete r.t212Summary; if (r.cloudflare) { r.cloudflare = { ...r.cloudflare }; delete r.cloudflare.tokenEnc; } }
       for (const n of svc.drainNotices()) notify(n.title, n.body, n.nav);
       return r;
     } catch (e) {
@@ -908,7 +948,7 @@ function registerIpc() {
   ipcMain.handle('sys:invChart', (_, id, range) => invChart(Number(id), String(range || '3M')));
   ipcMain.handle('sys:t212Status', () => t212Status());
   ipcMain.handle('sys:t212Save', (_, o) => t212Save(o || {}));
-  ipcMain.handle('sys:t212Sync', () => t212Sync());
+  ipcMain.handle('sys:t212Sync', (_, o) => t212Sync(o || {}));
   ipcMain.handle('sys:invLookup', (_, sym) => invLookup(String(sym || '')));
   ipcMain.handle('sys:labelsConf', () => labelsConf());
   ipcMain.handle('sys:labelsSave', (_, o) => labelsSave(o || {}));

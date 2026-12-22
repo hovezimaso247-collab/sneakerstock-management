@@ -669,7 +669,32 @@ const throwsMsg = (fn, re) => assert.throws(fn, (e) => re.test(e.message));
     S.storePrices(dp, etf, INV.parseChart(yahoo([['2026-12-14', 139]], 'EUR', 139))); assert.equal(dp.get('SELECT price FROM inv_assets WHERE id = ?', etf).price, 141.3);
     const cs = dp.get("SELECT * FROM inv_assets WHERE t212_ticker = 'CSPXl_EQ'"); const ctx = dp.get('SELECT * FROM inv_tx WHERE asset_id = ?', cs.id); assert.equal(ctx.qty, 2); assert.equal(ctx.price, 600); assert.equal(ctx.fx_rate, 22); assert.equal(ctx.date, '2026-02-01');
     const det = S.assetDetail(dp, etf); assert.equal(det.txs.length, 3); assert.ok(det.prices.length >= 3);
-    ok('objednávky, investice (ETF, krypto, historie v Kč, Trading 212), štítky Zásilkovny a cíle (Kč i €)');
+    // Trading 212 history: fills replace the opening purchase, never twice; dividends once
+    const items = [{ order: { ticker: 'CSPXl_EQ', side: 'BUY', instrument: { ticker: 'CSPXl_EQ', name: 'iShares Core S&P 500', currency: 'USD' } }, fill: { id: 11, price: 590, quantity: 1, filledAt: '2026-02-01T10:00:00Z', walletImpact: { taxes: [{ currency: 'USD', quantity: 0.5 }] } } },
+      { order: { ticker: 'CSPXl_EQ', side: 'BUY', instrument: { ticker: 'CSPXl_EQ', name: 'iShares Core S&P 500', currency: 'USD' } }, fill: { id: 12, price: 610, quantity: 1.5, filledAt: '2026-05-01T10:00:00Z' } },
+      { order: { ticker: 'CSPXl_EQ', side: 'SELL', instrument: { ticker: 'CSPXl_EQ', name: 'iShares Core S&P 500', currency: 'USD' } }, fill: { id: 13, price: 640, quantity: -0.5, filledAt: '2026-08-01T10:00:00Z' } },
+      { order: { ticker: 'AAPL_US_EQ', side: 'BUY', instrument: { ticker: 'AAPL_US_EQ', name: 'Apple', currency: 'USD' } }, fill: { id: 14, price: 200, quantity: 0.1, filledAt: '2026-06-01T10:00:00Z' } },
+      { order: { ticker: 'X', status: 'CANCELLED' }, fill: null }].map(INV.t212Fill).filter(Boolean);
+    assert.equal(items.length, 4); assert.equal(items[0].fees, 0.5); assert.equal(items[2].side, 'sell'); assert.equal(items[2].qty, 0.5);
+    let tf = S.storeT212Fills(dp, items, { fxFor: () => 23 }); assert.deepEqual(tf, { added: 4, known: 0, created: 1 });
+    const cTx = dp.all('SELECT * FROM inv_tx WHERE asset_id = ? ORDER BY date', cs.id); assert.equal(cTx.length, 3); assert.ok(cTx.every(x => x.ext_ref)); // opening purchase gone
+    tf = S.storeT212Fills(dp, items, { fxFor: () => 23 }); assert.equal(tf.added, 0); assert.equal(tf.known, 4);
+    assert.equal(S.investments(dp).rows.find(r => r.id === cs.id).qty, 2);
+    assert.equal(INV.t212Position({ instrument: { ticker: 'A', name: 'A', currency: 'EUR' }, quantity: 1, averagePricePaid: 2, currentPrice: 3, walletImpact: { currentValue: 3, totalCost: 2, currency: 'EUR' } }).value, 3);
+    assert.equal(S.storeT212Dividends(dp, [{ ref: 'D1', ticker: 'CSPXl_EQ', paidOn: '2026-06-10', amount: 1.25, currency: 'EUR', type: 'ORDINARY' }]), 1);
+    assert.equal(S.storeT212Dividends(dp, [{ ref: 'D1', ticker: 'CSPXl_EQ', paidOn: '2026-06-10', amount: 1.25, currency: 'EUR' }]), 0); assert.equal(S.dividends(dp).rows[0].asset_id, cs.id);
+    // investment goals: monthly contribution and long-term target
+    const thisM = C.isoDay().slice(0, 7);
+    S.saveInvTx(dp, { asset_id: etf, date: thisM + '-01', qty: '2', price: '100', fx_rate: '25' }); // 5000 Kč this month into ETF
+    const gm = S.saveInvGoal(dp, { kind: 'monthly', scope: 'etf', amount: '4000', currency: 'CZK', start: '2026-01-01' });
+    const gl = S.saveInvGoal(dp, { kind: 'long', scope: 'all', amount: '1000000', currency: 'CZK', measure: 'value', deadline: '2036-12-31' });
+    assert.throws(() => S.saveInvGoal(dp, { kind: 'monthly', scope: 'asset', amount: '1' }), /Vyber investici/);
+    const IG = S.invGoals(dp); const m1 = IG.find(g => g.id === gm), l1 = IG.find(g => g.id === gl);
+    assert.ok(m1.done >= 5000 - 0.01); assert.equal(m1.left, 0); assert.ok(m1.months[m1.months.length - 1].met); assert.ok(m1.streak >= 1); assert.ok(m1.daysLeft >= 0);
+    assert.ok(l1.current > 0 && l1.left > 0 && l1.perMonth > 0 && l1.monthsLeft > 100);
+    S.saveInvGoal(dp, { id: gm, kind: 'monthly', scope: 'etf', amount: '400', currency: 'EUR', start: '2026-01-01' });
+    assert.ok(Math.abs(S.invGoals(dp).find(g => g.id === gm).targetCzk - 10000) < 1); // 400 € at the latest rate 25
+    ok('objednávky, investice (ETF, krypto, historie v Kč, Trading 212, cíle investic), štítky Zásilkovny a cíle (Kč i €)');
   })();
   // ---- 2.6.1: return to stock ----
   {
