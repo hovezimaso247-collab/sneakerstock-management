@@ -135,9 +135,11 @@ async function retDialog(id, done) {
         const target = b.dataset.step; if (target === r.status) return;
         if ((target === 'zkontrolovano' || target === 'vyreseno') && !r.applied) {
           const g = formData(wrap).goods_state; if (!g) { toast('Nejdřív vyber stav zboží po kontrole.', true); $('[name=goods_state]', wrap).focus(); return; }
-          if (r.item_id && !await confirmBox('Zpracovat zboží?', g === 'unsellable' ? 'Kus se odepíše jako neprodejný a jeho nákupní cena se započítá jako ztráta. Tohle už nejde vrátit.' : `Kus se vrátí do skladu ${esc(window.U.whName(formData(wrap).warehouse_id))} se statusem Skladem. Tohle už nejde vrátit.`, { ok: 'Ano, zpracovat' })) return;
+          if (r.item_id && !await confirmBox('Zpracovat zboží?', g === 'unsellable' ? 'Kus se odepíše jako neprodejný a jeho nákupní cena se započítá jako ztráta. Vrátíš-li vratku o krok zpět, odpis se zruší.' : `Kus se vrátí do skladu ${esc(window.U.whName(formData(wrap).warehouse_id))} se statusem Skladem. Vrátíš-li vratku o krok zpět, kus ze skladu zase zmizí.`, { ok: 'Ano, zpracovat' })) return;
         }
-        if (target === 'zamitnuto' && !await confirmBox('Zamítnout vratku?', 'Prodej zůstane, jak byl, a vratka se nebude počítat do statistik.', { ok: 'Zamítnout' })) return;
+        const goesBack = r.applied && (target === 'zamitnuto' || C.RETURN_FLOW.indexOf(target) < C.RETURN_FLOW.indexOf('zkontrolovano'));
+        if (goesBack && r.item_id && !await confirmBox('Vrátit vratku zpět?', `Vratka bude ve stavu „${esc(C.RETURN_STATUSES[target])}“. Kus ${r.goods_state === 'unsellable' ? 'už nebude odepsaný' : 'zmizí ze skladu'} a bude čekat na vratku, jeho inzeráty se odznačí. Až zboží dorazí, zkontroluješ ho znovu.`, { ok: 'Vrátit zpět' })) return;
+        if (target === 'zamitnuto' && !goesBack && !await confirmBox('Zamítnout vratku?', 'Prodej zůstane, jak byl, a vratka se nebude počítat do statistik.', { ok: 'Zamítnout' })) return;
         try { r = await call('updateReturn', id, { ...formData(wrap), status: target }); await loadRefs(); wire(); toast(C.RETURN_STATUSES[target]); } catch (_) {}
       });
       $('[data-addph]', wrap).onclick = async () => { const x = await sys('addReturnPhotos', id).catch(() => null); if (x) { r = x; wire(); } };

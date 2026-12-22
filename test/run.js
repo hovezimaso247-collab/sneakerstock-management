@@ -122,8 +122,9 @@ const throwsMsg = (fn, re) => assert.throws(fn, (e) => re.test(e.message));
   const back = S.getItem(db, made[1]); assert.equal(back.status, 'skladem'); assert.equal(back.warehouse_id, brno.id); assert.equal(back.transfers[0].note, 'Vratka');
   const sr = S.getSale(db, sale.id); assert.equal(sr.fin.returned, true); assert.equal(sr.fin.profit, -(40000 + 10000 + 15000));
   assert.equal(ret.impact, sr.fin.profit - 100000);
-  throwsMsg(() => S.updateReturn(db, ret.id, { goods_state: 'unsellable' }), /zpracované/);
-  S.updateReturn(db, ret.id, { status: 'vyreseno' }); ok('vratka V pořádku: kus zpět Skladem v cílovém skladu, zisk přepočítaný, nejde vrátit zpět');
+  S.updateReturn(db, ret.id, { goods_state: 'unsellable' }); assert.equal(S.getItem(db, made[1]).status, 'odepsano'); // another state → processed again
+  ret = S.updateReturn(db, ret.id, { goods_state: 'ok', warehouse_id: brno.id }); assert.equal(S.getItem(db, made[1]).status, 'skladem');
+  S.updateReturn(db, ret.id, { status: 'vyreseno' }); ok('vratka V pořádku: kus zpět Skladem v cílovém skladu, zisk přepočítaný, stav zboží jde změnit');
   // the returned item can be sold again
   const s5 = S.sellItem(db, { item_id: made[1], channel_id: ig.id, date: '2026-12-20', price: '3800' });
   assert.equal(s5.fin.profit, 380000 - 250000); ok('vrácený kus jde prodat znovu');
@@ -604,6 +605,17 @@ const throwsMsg = (fn, re) => assert.throws(fn, (e) => re.test(e.message));
     let it = S.getItem(dt, a[0]); assert.equal(it.status, 'skladem'); assert.ok(C.condFlags(it.condition).includes('bgrade'));
     assert.equal(S.getReturn(dt, rid).status, 'zkontrolovano'); assert.equal(S.getReturn(dt, rid).canStock, false);
     assert.throws(() => S.returnToStock(dt, rid, {}), /zpracované/);
+    // going back a step: the piece leaves the warehouse again, condition as before; forward again puts it back
+    S.setItemListings(dt, a[0], [ch]);
+    S.updateReturn(dt, rid, { status: 'na_ceste' });
+    it = S.getItem(dt, a[0]); assert.equal(it.status, 'vraceno'); assert.ok(!C.condFlags(it.condition).includes('bgrade')); assert.equal(it.listed.length, 0);
+    assert.equal(S.getReturn(dt, rid).applied, 0); assert.equal(S.getReturn(dt, rid).status, 'na_ceste');
+    S.updateReturn(dt, rid, { status: 'zkontrolovano', goods_state: 'ok' }); assert.equal(S.getItem(dt, a[0]).status, 'skladem');
+    S.updateReturn(dt, rid, { status: 'zamitnuto' }); assert.notEqual(S.getItem(dt, a[0]).status, 'skladem');
+    S.updateReturn(dt, rid, { status: 'zkontrolovano', goods_state: 'ok' }); assert.equal(S.getItem(dt, a[0]).status, 'skladem');
+    // sold again meanwhile → cannot go back
+    const again = S.sellItem(dt, { item_id: a[0], channel_id: ch, price: '2900', date: '2026-12-10' });
+    assert.throws(() => S.updateReturn(dt, rid, { status: 'prijato' }), /nejde vrátit zpět/);
     // an imported return: no piece in the app → a new piece from the sale
     const imp = dt.run(`INSERT INTO sales (source, name, sku, size, channel_id, currency, fx_rate, price, fees, shipping, purchase_price, wh_kind, date, ship_status, created_at) VALUES ('import','AJ1 Low','DC0774-105','38',?, 'CZK',1, 300000,0,0, 150000,'own','2026-10-01','doruceno',?)`, ch, '2026-10-01').id;
     const ir = dt.run(`INSERT INTO returns (sale_id, reported_at, reason, status, status_at, goods_state, refund, applied, created_at) VALUES (?, '2026-10-02', 'jine', 'vyreseno', '2026-10-02', 'ok', 300000, 1, '2026-10-02')`, imp).id;
