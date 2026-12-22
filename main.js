@@ -213,6 +213,27 @@ async function captureLayout(w, plat) {
   svc.addLog(db, 'sklad', `Uložena stavba stránky ${plat.name}: ${path.basename(file)}`);
   return file;
 }
+// the API description (Swagger / OpenAPI) a platform shows to signed-in sellers: saved as a file to send for wiring the API up
+const SPEC_JS = `(async () => {
+  try { if (window.ui && ui.specSelectors && ui.specSelectors.specStr) { const t = ui.specSelectors.specStr(); if (t && t.length > 50) return { text: t, from: 'swagger-ui' }; } } catch (_) {}
+  const cand = [];
+  try { if (window.ui && ui.getConfigs) { const c = ui.getConfigs(); if (c.url) cand.push(c.url); (c.urls || []).forEach(u => cand.push(u.url)); } } catch (_) {}
+  document.querySelectorAll('a[href]').forEach(a => { if (/\\.(json|ya?ml)(\\?|$)|openapi|swagger/i.test(a.getAttribute('href'))) cand.push(a.href); });
+  for (const u of [...new Set(cand)]) { try { const r = await fetch(u, { credentials: 'include' }); if (r.ok) { const t = await r.text(); if (/openapi|swagger|"paths"|paths:/.test(t)) return { text: t, from: u }; } } catch (_) {} }
+  const pre = document.querySelector('pre'); if (pre && /"paths"|openapi/.test(pre.innerText)) return { text: pre.innerText, from: location.href };
+  return null;
+})()`;
+async function saveApiSpec(w, plat) {
+  const r = await w.webContents.executeJavaScript(SPEC_JS, true).catch(() => null);
+  if (!r) return null;
+  const dir = path.join(app.getPath('documents'), 'Milda platformy'); fs.mkdirSync(dir, { recursive: true });
+  // a key typed into the docs' "Authorize" box is not part of the description; long key-like strings are blanked anyway
+  const text = r.text.replace(/\b[a-z]{2,6}_[A-Za-z0-9_\-]{16,}/g, '[klíč]');
+  const ext = /^\s*[{[]/.test(text) ? 'json' : 'yaml';
+  const file = path.join(dir, `${plat.name.replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '')}_API.${ext}`);
+  fs.writeFileSync(file, text); svc.addLog(db, 'sklad', `Uložena dokumentace API ${plat.name}: ${path.basename(file)}`);
+  return file;
+}
 function platWindow(id) { const w = platWins.get(Number(id)); return w && !w.isDestroyed() ? w : null; }
 function openPlatform(id, url, { quiet = false } = {}) {
   const plat = platOf(id);
@@ -232,6 +253,12 @@ function openPlatform(id, url, { quiet = false } = {}) {
     { label: '⟳ Obnovit', click: () => w.webContents.reload() },
     { label: '⌂ Domů', click: () => w.loadURL(plat.url) },
     { label: '💾 Uložit stavbu stránky (pro napojení)', click: save },
+    { label: '📄 Uložit dokumentaci API (otevři nejdřív stránku s dokumentací)', click: async () => {
+      const file = await saveApiSpec(w, plat);
+      if (!file) return dialog.showMessageBox(w, { type: 'warning', title: 'Nenašel jsem dokumentaci', message: 'Na téhle stránce jsem dokumentaci API nenašel.', detail: 'Otevři v tomhle okně stránku s dokumentací API (Swagger), počkej, až se načte, a zkus to znovu.' });
+      const b = await dialog.showMessageBox(w, { type: 'info', title: 'Uloženo', message: 'Dokumentace API je uložená.', detail: file + '\n\nPošli mi ten soubor. Neobsahuje tvůj klíč ani heslo.', buttons: ['Otevřít složku', 'OK'] });
+      if (b.response === 0) shell.showItemInFolder(file);
+    } },
     { label: '📌 Tady se zakládá nový inzerát', click: () => { const u = w.webContents.getURL(); const conf = svc.getSettings(db).platformSell || {};
       svc.setSettings(db, { platformSell: { ...conf, [plat.id]: u } }); svc.addLog(db, 'sklad', `${plat.name}: stránka pro nový inzerát ${u}`);
       dialog.showMessageBox(w, { type: 'info', title: 'Uloženo', message: 'Tuhle stránku bude aplikace používat při kontrole SKU.', detail: u }); send('data:changed', { what: 'platforms' }); } },
