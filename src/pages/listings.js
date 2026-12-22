@@ -22,10 +22,14 @@ async function render(m, st, extra, alive) {
     return `<div class="sync small"><span class="muted">Načteno ${when(r.at)}:</span> na platformě <b>${num(r.total)}</b> ks · spárováno <b>${num(r.matched)}</b>${r.added ? ` (nově označeno ${num(r.added)})` : ''}
       ${r.unmatched.length ? ` · <a href="#" data-rep="${p.id}">nespárováno ${num(r.unmatched.length)}</a>` : ''}
       ${r.gone.length ? ` · <a href="#" data-rep="${p.id}" class="warn">už tam není ${num(r.gone.length)}</a>` : ''}
-      ${r.orders && r.orders.length ? `<div class="syncd orders"><p><b>Nové prodeje na ${esc(p.name)}</b> (objednávky, které ještě nejsou zapsané)</p><div class="list">${r.orders.map(o => `<div class="li">
+      ${r.orders && r.orders.length ? `<div class="syncd orders"><p><b>Nové prodeje na ${esc(p.name)}</b> (objednávky, které ještě nejsou zapsané). Pokud už prodej zapsaný máš (z importu nebo ručně), napáruj ho, ať nevznikne dvakrát.
+          ${r.orders.some(o => o.candidates === 1) ? `<button class="btn sm" data-autolink="${p.id}" style="margin-left:8px">Napárovat automaticky (${r.orders.filter(o => o.candidates === 1).length})</button>` : ''}</p><div class="list">${r.orders.map(o => `<div class="li">
           <span class="pill ${o.consigned ? '' : 'warn'}">${esc(o.status || '')}</span>
           <span class="sp"><b>${esc(o.name)}</b> <span class="muted small">vel. ${esc(o.size)} · ${esc(o.sku)} · ${esc(o.ref)} · ${o.sold_at ? C.fmtDate(o.sold_at) : ''} · výplata ${esc(String(o.payout))} ${esc(o.currency)}${o.consigned ? ' · konsignace' : ''}</span></span>
-          ${o.item_id ? `<button class="btn sm primary" data-rec="${p.id}|${esc(o.ref)}|${o.item_id}">Zapsat prodej</button>` : `<button class="btn sm" data-recpick="${p.id}|${esc(o.ref)}">Vybrat kus a zapsat</button>`}</div>`).join('')}</div></div>` : ''}
+          ${o.candidates ? `<span class="pill ok" title="Zapsaný prodej se stejným SKU a velikostí">${o.candidates === 1 ? 'nejspíš už zapsáno' : o.candidates + ' možné prodeje'}</span>` : ''}
+          <button class="btn sm ${o.candidates ? 'primary' : ''}" data-link="${p.id}|${esc(o.ref)}">Napárovat k prodeji</button>
+          ${o.item_id ? `<button class="btn sm ${o.candidates ? '' : 'primary'}" data-rec="${p.id}|${esc(o.ref)}|${o.item_id}">Zapsat prodej</button>` : `<button class="btn sm" data-recpick="${p.id}|${esc(o.ref)}">Vybrat kus a zapsat</button>`}
+          <button class="btn sm ghost" data-ign="${p.id}|${esc(o.ref)}" title="Neukazovat (např. starý prodej, který nechceš zapisovat)">Skrýt</button></div>`).join('')}</div></div>` : ''}
       ${shown ? `<div class="syncd">
         ${r.gone.length ? `<p><b>Označené tady, ale na platformě už nejsou</b> (prodáno tam, nebo stažené). Zkontroluj prodeje a pak je odznač.</p>
           <div class="list">${r.gone.map(g => `<div class="li"><span class="sp">${esc(g.name)} <span class="muted">vel. ${esc(g.size)}${g.sku ? ' · ' + esc(g.sku) : ''}</span></span><button class="btn sm ghost" data-unmark="${p.id}:${g.id}">Odznačit</button></div>`).join('')}</div>
@@ -103,6 +107,9 @@ async function render(m, st, extra, alive) {
   };
   $$('[data-sync]', m).forEach(b => b.onclick = () => runSync(+b.dataset.sync));
   const all = $('#syncall', m); if (all) all.onclick = async () => { for (const p of plats.filter(canSync)) await runSync(p.id); };
+  $$('[data-autolink]', m).forEach(b => b.onclick = async () => { b.disabled = true; try { const r = await call('autoLinkOrders', +b.dataset.autolink); toast(`Napárováno ${r.linked} objednávek k zapsaným prodejům`); } catch (e) { toast(e.message || String(e), true); } rerender(); });
+  $$('[data-ign]', m).forEach(b => b.onclick = async () => { const [c, ref] = b.dataset.ign.split('|'); await call('ignoreOrder', +c, ref, true); toast(`Objednávka ${ref} skrytá`); rerender(); });
+  $$('[data-link]', m).forEach(b => b.onclick = () => { const [c, ref] = b.dataset.link.split('|'); const r = rep.get(+c); linkSaleDialog(+c, r.orders.find(x => x.ref === ref), rerender); });
   $$('[data-rec]', m).forEach(b => b.onclick = async () => { const [c, ref, it] = b.dataset.rec.split('|'); b.disabled = true;
     try { await sys('apiRecordOrder', +c, ref, +it); toast('Prodej zapsán, úkoly pro ostatní platformy jsou v záložce Úkoly po prodejích'); window.App.updateBadge(); } catch (e) { toast(e.message || String(e), true); } rerender(); });
   $$('[data-recpick]', m).forEach(b => b.onclick = () => { const [c, ref] = b.dataset.recpick.split('|'); const r = rep.get(+c); const o = r.orders.find(x => x.ref === ref);
@@ -202,6 +209,22 @@ function listDialog(channelId, channelName, itemId, taskId, done) {
       try { await sys('apiList', channelId, { item_id: it.id, payout: $('[name=payout]', root).value, currency: $('[name=cur]', root).value, terms: true, task_id: taskId }); toast('Inzerát je vystavený'); close(); done(); }
       catch (e) { toast(e.message || String(e), true); }
     };
+  });
+}
+// pairing an order with a sale that is already written down (imported or by hand)
+function linkSaleDialog(channelId, o, done) {
+  modal(`<h2>Napárovat objednávku ${esc(o.ref)}</h2>
+    <p>Na platformě: <b>${esc(o.name)}</b> <span class="muted">vel. ${esc(o.size)} · ${esc(o.sku)} · ${o.sold_at ? C.fmtDate(o.sold_at) : ''} · výplata ${esc(String(o.payout))} ${esc(o.currency)}</span></p>
+    <p class="small muted">Vyber zapsaný prodej bez čísla objednávky. Doplní se mu číslo ${esc(o.ref)} a platforma, nic dalšího se nemění.</p>
+    <input type="search" name="q" placeholder="Hledat v prodejích (název nebo SKU)"><div class="list pairlist" style="max-height:44vh;overflow:auto;margin:8px 0"></div>
+    <div class="foot"><button class="btn" data-no>Zrušit</button><button class="btn primary" data-save disabled>Napárovat</button></div>`, (root, close) => {
+    let pick = null; const listEl = $('.pairlist', root); const save = $('[data-save]', root);
+    const load = async (q) => { const rows = await call('orderSaleCandidates', channelId, o, { q });
+      listEl.innerHTML = rows.map(r => `<label class="li pairrow"><input type="radio" name="s" value="${r.id}"><span class="sp"><b>${esc(r.name)}</b> <span class="muted small">vel. ${esc(r.size || '')} · ${esc(r.sku || '')} · ${C.fmtDate(r.date)} · ${esc(r.channel_name || 'bez kanálu')} · ${C.fmtMoney(r.price, r.currency)}${r.source === 'import' ? ' · z importu' : ''}</span></span>${r.same ? '<span class="pill ok">stejné SKU a velikost</span>' : ''}</label>`).join('') || '<p class="muted small">Žádný prodej bez čísla objednávky neodpovídá. Zkus hledat.</p>';
+      $$('input[name=s]', listEl).forEach(x => x.onchange = () => { pick = +x.value; save.disabled = false; }); };
+    load(''); let tm = null; $('[name=q]', root).oninput = (e) => { clearTimeout(tm); tm = setTimeout(() => load(e.target.value), 200); };
+    $('[data-no]', root).onclick = close;
+    save.onclick = async () => { try { await call('linkOrderToSale', channelId, o.ref, pick); toast('Napárováno'); close(); done(); } catch (e) { toast(e.message || String(e), true); } };
   });
 }
 // choosing the piece for something read from a platform (an order without a clear piece)

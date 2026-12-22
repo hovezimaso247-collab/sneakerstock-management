@@ -592,6 +592,27 @@ const throwsMsg = (fn, re) => assert.throws(fn, (e) => re.test(e.message));
     const d = S.dashboard(dr, { from: '2026-12-01', to: '2026-12-31' }); assert.equal(Math.round(d.totals.roi), 30);
     ok('ROI ve statistikách a v přehledu (i po nákladech)');
   }
+  // ---- 2.6.1: return to stock ----
+  {
+    const dt = new Db(':memory:'); S._seed(dt); const ch = S.listingChannels(dt)[0].id;
+    const a = S.addItems(dt, { sku: 'DD1391-100', name: 'Panda', lines: [{ size: '42', purchase_price: '2000' }] });
+    const sale = S.sellItem(dt, { item_id: a[0], channel_id: ch, price: '3000', date: '2026-12-01' });
+    const ret = S.createReturn(dt, { sale_id: sale.id || sale, reason: 'jine', reported_at: '2026-12-05' });
+    const rid = ret.id || ret;
+    assert.equal(S.getReturn(dt, rid).canStock, true);
+    S.returnToStock(dt, rid, { goods_state: 'damaged' });
+    let it = S.getItem(dt, a[0]); assert.equal(it.status, 'skladem'); assert.ok(C.condFlags(it.condition).includes('bgrade'));
+    assert.equal(S.getReturn(dt, rid).status, 'zkontrolovano'); assert.equal(S.getReturn(dt, rid).canStock, false);
+    assert.throws(() => S.returnToStock(dt, rid, {}), /zpracované/);
+    // an imported return: no piece in the app → a new piece from the sale
+    const imp = dt.run(`INSERT INTO sales (source, name, sku, size, channel_id, currency, fx_rate, price, fees, shipping, purchase_price, wh_kind, date, ship_status, created_at) VALUES ('import','AJ1 Low','DC0774-105','38',?, 'CZK',1, 300000,0,0, 150000,'own','2026-10-01','doruceno',?)`, ch, '2026-10-01').id;
+    const ir = dt.run(`INSERT INTO returns (sale_id, reported_at, reason, status, status_at, goods_state, refund, applied, created_at) VALUES (?, '2026-10-02', 'jine', 'vyreseno', '2026-10-02', 'ok', 300000, 1, '2026-10-02')`, imp).id;
+    assert.deepEqual(S.stockableReturns(dt).map(r => r.id), [ir]);
+    const res = S.returnToStock(dt, ir, {}); assert.equal(res.created, true);
+    it = S.getItem(dt, res.item_id); assert.equal(it.status, 'skladem'); assert.equal(it.size, '38'); assert.equal(it.purchase_price, 150000);
+    assert.equal(dt.get('SELECT item_id FROM sales WHERE id = ?', imp).item_id, res.item_id); assert.equal(S.stockableReturns(dt).length, 0);
+    ok('vratka do skladu: zkontroluje a vrátí kus, u vratky z importu vytvoří nový kus');
+  }
   // ---- 2.6: NordicSneakers Seller API ----
   await (async () => {
     const NS = require('../lib/nordicapi');
@@ -641,6 +662,18 @@ const throwsMsg = (fn, re) => assert.throws(fn, (e) => re.test(e.message));
     const pd = S.addItems(dn, { sku: 'DD1391-100', name: 'Nike Dunk Low Panda', lines: [{ size: '42.5', purchase_price: '2000' }] });
     S.markListedVia(dn, pd[0], A, { id: 'L999', price: 88, currency: 'EUR' });
     assert.deepEqual({ ...dn.get('SELECT ext_id, ext_price FROM item_listings WHERE item_id = ?', pd[0]) }, { ext_id: 'L999', ext_price: 8800 });
+    // an order already written down (imported, no order number) → pair instead of a second sale
+    const old = dn.run(`INSERT INTO sales (source, name, sku, size, currency, fx_rate, price, fees, shipping, wh_kind, date, ship_status, created_at) VALUES ('import','Nike Air Max 1','FZ5808-102','42','EUR',25, 12530,0,0,'own','2026-12-08','doruceno','x')`).id;
+    let rr = S.storePlatformOrders(dn, A, [{ ref: 'NS13738', status: 'Delivered', sold_at: '2026-12-08T10:00:00', listing_id: 'X1', sku: 'FZ5808-102', name: 'Nike Air Max 1 Essential', size: '42', payout: 125.3, currency: 'EUR', consigned: true },
+      { ref: 'BTB0519', status: 'Delivered', sold_at: '2026-11-19T10:00:00', listing_id: 'X2', sku: 'IB1087-500', name: 'Nike Shox TL', size: '40', payout: 107, currency: 'EUR', consigned: true }], { via: 'api' });
+    assert.equal(rr.orders.find(o => o.ref === 'NS13738').candidates, 1); assert.equal(rr.orders.find(o => o.ref === 'BTB0519').candidates, 0);
+    const al = S.autoLinkOrders(dn, A); assert.equal(al.linked, 1); assert.deepEqual(al.report.orders.map(o => o.ref), ['BTB0519']);
+    assert.equal(dn.get('SELECT order_no, channel_id FROM sales WHERE id = ?', old).order_no, 'NS13738');
+    const man = dn.run(`INSERT INTO sales (source, name, sku, size, currency, fx_rate, price, fees, shipping, wh_kind, date, ship_status, created_at) VALUES ('manual','Shox','IB1087-500','40.5','CZK',1, 260000,0,0,'own','2026-11-20','doruceno','x')`).id;
+    assert.ok(S.orderSaleCandidates(dn, A, rr.orders[1], { q: 'shox' }).some(x => x.id === man));
+    assert.equal(S.linkOrderToSale(dn, A, 'BTB0519', man).orders.length, 0);
+    S.storePlatformOrders(dn, A, [{ ref: 'NS1', sold_at: '2026-01-01', sku: 'A1', name: 'x', size: '1', payout: 1, currency: 'EUR' }]);
+    assert.equal(S.ignoreOrder(dn, A, 'NS1').orders.length, 0);
     ok('NordicSneakers API: klíč, inzeráty, vystavení (Margin scheme), stažení, katalog, objednávky → prodej');
   })();
   // ---- picture search helpers (StockX, 360°, GOAT) ----

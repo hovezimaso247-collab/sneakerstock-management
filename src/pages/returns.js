@@ -62,6 +62,35 @@ async function newReturnDialog(saleId, done) {
 }
 
 // ---------- return detail ----------
+// putting returned goods into a warehouse: state (OK / damaged) and the warehouse; imported returns get a new piece
+function stockDialog(list, done, rows) {
+  const one = list.length === 1;
+  const missingPrice = rows ? rows.filter(r => !r.has_item && r.purchase_price == null).length : 0;
+  modal(`<h2>${one ? 'Přesunout vratku do skladu' : `Přesunout ${list.length} vratek do skladu`}</h2>
+    <p class="muted">Vratka se označí jako zkontrolovaná a kus bude ve skladu se statusem Skladem. Kde kus v aplikaci není (vratky z importu), vytvoří se nový podle prodeje: stejný produkt, velikost, nákupní cena a stav.</p>
+    <div class="form"><label class="f">Do skladu<select name="warehouse_id">${whOptions(window.U.mainWh()?.id)}</select></label>
+      <label class="f">Stav zboží<select name="goods_state"><option value="ok">${esc(C.GOODS.ok)}</option><option value="damaged">${esc(C.GOODS.damaged)}</option></select></label>
+      ${one || missingPrice ? `<label class="f">Nákupní cena (Kč) <span class="muted small">jen když u prodeje chybí</span><input type="text" name="purchase_price" inputmode="decimal" placeholder="z prodeje"></label>` : ''}</div>
+    <div class="foot"><button class="btn" data-close>Zrušit</button><button class="btn primary" data-save>Přesunout</button></div>`, (root, close) => {
+    $('[data-close]', root).onclick = close;
+    onSave($('[data-save]', root), async () => {
+      const d = formData(root); const o = { warehouse_id: d.warehouse_id, goods_state: d.goods_state, ...(d.purchase_price ? { purchase_price: d.purchase_price } : {}) };
+      const n = await call('returnsToStock', list, o); toast(n === 1 ? 'Kus je ve skladu' : `Ve skladu je ${n} kusů`); close(); done();
+    });
+  });
+}
+async function bulkStockDialog(done) {
+  const rows = await call('stockableReturns');
+  if (!rows.length) return toast('Žádná vratka nečeká na přesun do skladu.');
+  modal(`<h2>Přesunout vratky do skladu</h2><p class="muted">Vratky, jejichž zboží ještě není ve skladu. Vyber, které přesunout.</p>
+    <label class="chk"><input type="checkbox" id="all" checked> Vybrat vše (${rows.length})</label>
+    <div class="list" style="max-height:46vh;overflow:auto;margin:6px 0">${rows.map(r => `<label class="li pairrow"><input type="checkbox" name="r" value="${r.id}" checked><span class="sp"><b>${esc(r.name)}</b> <span class="muted small">vel. ${esc(r.size || '')} · ${esc(r.sku || '')} · ${C.fmtDate(r.reported_at)}${r.order_no ? ' · ' + esc(r.order_no) : ''}${r.channel_name ? ' · ' + esc(r.channel_name) : ''}${r.has_item ? '' : ' · nový kus'}${!r.has_item && r.purchase_price == null ? ' · <b class="down">chybí nákupní cena</b>' : ''}</span></span>${window.U.retPill(r.status)}</label>`).join('')}</div>
+    <div class="foot"><button class="btn" data-close>Zrušit</button><button class="btn primary" data-next>Pokračovat</button></div>`, (root, close) => {
+    $('[data-close]', root).onclick = close;
+    $('#all', root).onchange = (e) => $$('[name=r]', root).forEach(c => { c.checked = e.target.checked; });
+    $('[data-next]', root).onclick = () => { const sel = $$('[name=r]', root).filter(c => c.checked).map(c => +c.value); if (!sel.length) return toast('Vyber aspoň jednu vratku.', true); close(); stockDialog(sel, done, rows.filter(r => sel.includes(r.id))); };
+  });
+}
 async function retDialog(id, done) {
   let r = await call('getReturn', id);
   const html = () => {
@@ -87,7 +116,8 @@ async function retDialog(id, done) {
     <h3 class="sec">Fotky</h3><div class="photos" data-photos>${r.photos.map(ph => `<div class="photo" data-view="${api.imgUrl(ph.file)}" style="background-image:url('${api.imgUrl(ph.file)}')"><button data-rmph="${ph.id}">×</button></div>`).join('')}<div class="photo add" data-addph>${ic('plus')}<br>Přidat fotky</div></div>
     <label class="f" style="margin-top:12px">Poznámka<textarea name="note">${esc(r.note || '')}</textarea></label>
     <div class="foot"><button class="btn danger ghost" data-del ${r.applied ? 'disabled' : ''}>${ic('trash')}Smazat vratku</button>
-      ${r.applied && r.goods_state !== 'unsellable' && r.item_id && r.item && r.item.status === 'skladem' ? `<button class="btn ghost" data-sell>${ic('coin')}Prodat znovu</button>` : ''}<span class="sp"></span>
+      ${r.applied && r.goods_state !== 'unsellable' && r.item_id && r.item && r.item.status === 'skladem' ? `<button class="btn ghost" data-sell>${ic('coin')}Prodat znovu</button>` : ''}
+      ${r.canStock ? `<button class="btn" data-tostock>${ic('wh')}Přesunout do skladu</button>` : ''}<span class="sp"></span>
       <button class="btn" data-close>Zavřít</button><button class="btn primary" data-save>Uložit</button></div>` };
   };
   modal('<div data-wrap></div>', (root, close) => {
@@ -99,6 +129,7 @@ async function retDialog(id, done) {
       $('[data-close]', wrap).onclick = () => { close(); done && done(); };
       $('[data-sale]', wrap).onclick = () => { close(); window.Dialogs.sale(r.sale_id, done); };
       const sell = $('[data-sell]', wrap); if (sell) sell.onclick = () => { close(); window.Dialogs.sell(r.item_id, done); };
+      const ts = $('[data-tostock]', wrap); if (ts) ts.onclick = () => { close(); stockDialog([r.id], done, [{ id: r.id, has_item: !!r.item_id, purchase_price: r.purchase_price }]); };
       onSave($('[data-save]', wrap), async () => { r = await call('updateReturn', id, formData(wrap)); toast('Uloženo'); close(); await loadRefs(); done && done(); });
       $$('[data-step]', wrap).forEach(b => b.onclick = async () => {
         const target = b.dataset.step; if (target === r.status) return;
@@ -129,7 +160,7 @@ async function render(m, st, extra, alive) {
   const stuck = L.rows.filter(x => x.stuck).length;
   const maxReason = Math.max(1, ...S.reasons.map(x => x.count));
   m.innerHTML = `
-    <div class="top"><div><h1>Vratky</h1><p>${num(S.open)} otevřených${stuck ? ` · <span class="down">${stuck} čeká déle než ${L.stuckDays} dní</span>` : ''}</p></div><span class="sp"></span><button class="btn primary" id="new">${ic('plus')}Nová vratka</button></div>
+    <div class="top"><div><h1>Vratky</h1><p>${num(S.open)} otevřených${stuck ? ` · <span class="down">${stuck} čeká déle než ${L.stuckDays} dní</span>` : ''}</p></div><span class="sp"></span><button class="btn" id="tostock">${ic('wh')}Přesunout vratky do skladu</button><button class="btn primary" id="new">${ic('plus')}Nová vratka</button></div>
     <div class="kpis">
       <div class="kpi"><span>Otevřené vratky</span><b>${num(S.open)}</b></div>
       <div class="kpi lead"><span>Míra vratek</span><b>${pct(S.rate)}</b><em>${num(S.returns)} z ${num(S.sales)} prodejů v období</em></div>
@@ -146,7 +177,7 @@ async function render(m, st, extra, alive) {
     ${L.rows.length ? `<div class="tablewrap"><table class="t"><thead><tr><th>Nahlášeno</th><th>Produkt</th><th>Vel.</th><th>Kanál</th><th>Důvod</th><th>Stav</th><th>Zboží</th><th class="n">Vráceno</th><th class="n">Dopad</th></tr></thead><tbody>
       ${L.rows.map(x => `<tr class="click" data-id="${x.id}"><td class="small">${C.fmtDate(x.reported_at)}${x.order_no ? `<br><span class="muted">${esc(x.order_no)}</span>` : ''}</td><td>${prodCell(x)}</td><td><b>${esc(x.size || '')}</b></td><td>${esc(x.channel_name || '–')}</td>
         <td class="small">${esc(C.REASONS[x.reason])}</td><td>${window.U.retPill(x.status)}${x.tracking_no ? `<br>${trackLink(x.tracking_no, x.carrier)}` : ''}${x.stuck ? ` <span class="pill bad" title="Stav se nezměnil ${C.daysBetween(x.status_at, C.isoDay())} dní">${C.daysBetween(x.status_at, C.isoDay())} dní</span>` : ''}</td>
-        <td class="small">${x.goods_state ? esc(C.GOODS[x.goods_state].split(' (')[0]) : '<span class="muted">–</span>'}</td><td class="n">${kc(x.refund, x.currency)}</td><td class="n">${signKc(x.impact)}</td></tr>`).join('')}
+        <td class="small">${x.goods_state ? esc(C.GOODS[x.goods_state].split(' (')[0]) : '<span class="muted">–</span>'}${x.canStock ? `<br><button class="btn sm ghost" data-stock="${x.id}" title="${x.item_id ? 'Zkontrolovat a vrátit kus do skladu' : 'Kus v aplikaci není (např. z importu), vytvoří se nový'}">${ic('wh')}Do skladu</button>` : ''}</td><td class="n">${kc(x.refund, x.currency)}</td><td class="n">${signKc(x.impact)}</td></tr>`).join('')}
       </tbody></table></div>` : `<div class="panel empty"><h3>${st.status === 'otevrene' ? 'Žádné otevřené vratky' : 'Žádné vratky'}</h3><p>Vratku založíš tlačítkem nahoře nebo v detailu prodeje.</p></div>`}
     <div class="cols three">
       <div class="panel"><h2>Nejčastější důvody</h2>${S.reasons.length ? `<div class="list">${S.reasons.map(x => `<div class="li" style="display:block"><div class="row" style="justify-content:space-between"><span>${esc(x.label)}</span><b>${x.count}</b></div><div class="bar-h"><i style="width:${x.count / maxReason * 100}%"></i></div></div>`).join('')}</div>` : '<p class="muted small">Zatím žádné vratky.</p>'}</div>
@@ -166,6 +197,8 @@ async function render(m, st, extra, alive) {
   bind('#f-status', 'status'); bind('#f-reason', 'reason'); bind('#f-ch', 'ch'); bind('#f-brand', 'brand');
   onType($('#f-q', m), (v) => { st.q = v; rerender().then(() => { const q = $('#f-q'); if (q) { q.focus(); q.setSelectionRange(q.value.length, q.value.length); } }); });
   $('#new', m).onclick = () => newReturnDialog(null, rerender);
+  $('#tostock', m).onclick = () => bulkStockDialog(rerender);
+  $$('[data-stock]', m).forEach(b => b.onclick = (e) => { e.stopPropagation(); stockDialog([+b.dataset.stock], rerender); });
   $$('tr[data-id]', m).forEach(tr => tr.onclick = (e) => e.target.closest('a') ? null : retDialog(+tr.dataset.id, rerender));
 }
 const rateList = (rows) => rows.filter(x => x.sales || x.returns).length ? `<div class="list">${rows.filter(x => x.sales || x.returns).slice(0, 10).map(x => `<div class="li"><span class="sp">${esc(x.label)}</span><span class="muted small">${x.returns} z ${x.sales}</span><b>${pct(x.rate, 1)}</b></div>`).join('')}</div>` : '<p class="muted small">Zatím žádné prodeje.</p>';
