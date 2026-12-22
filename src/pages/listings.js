@@ -142,9 +142,14 @@ function apiDialog(p, done) {
     <label>E-mail účtu <span class="muted small">(některé platformy ho k API chtějí, např. SneakerAsk)</span><input type="email" name="email" value="${esc(p.api?.email || '')}"></label>
     <label>API klíč<input type="password" name="key" autocomplete="off" placeholder="${p.api ? 'Nový klíč (přepíše uložený)' : 'Vlož klíč'}"></label>
     <label>Adresa API <span class="muted small">(nepovinné, pokud ji platforma uvádí)</span><input type="text" name="base" value="${esc(p.api?.base || '')}" placeholder="https://…"></label>
+    <div class="row" style="gap:8px;align-items:flex-end;margin:10px 0">
+      <label style="flex:1;margin:0">Adresa dokumentace API <span class="muted small">(i když je mimo stránky platformy)</span><input type="text" name="docs" value="${esc(p.docsUrl || '')}" placeholder="https://…/api/docs"></label>
+      <button class="btn" data-docs>${ic('globe')}Otevřít v okně platformy</button></div>
+    <p class="small muted">Dokumentace se otevře v okně platformy, kde jsi přihlášený. Až se načte, dej v menu okna <b>📄 Uložit dokumentaci API</b> a soubor ze složky Milda platformy mi pošli.</p>
     <p class="small muted">Jak platforma API používá, se liší. Pošli mi odkaz na její dokumentaci API (nebo stavbu stránky „API Access“) a napojím čtení inzerátů a prodejů přes klíč.</p>
     <div class="foot">${p.api ? '<button class="btn danger" data-del style="margin-right:auto">Odebrat klíč</button>' : ''}<button class="btn" data-no>Zavřít</button><button class="btn primary" data-save>Uložit</button></div>`, (root, close) => {
     $('[data-no]', root).onclick = close;
+    $('[data-docs]', root).onclick = async () => { try { await sys('platformDocs', p.id, $('[name=docs]', root).value); } catch (e) { toast(e.message || String(e), true); } };
     const del = $('[data-del]', root); if (del) del.onclick = async () => { await sys('platformApiRemove', p.id); toast('Klíč odebrán'); close(); done(); };
     $('[data-save]', root).onclick = async () => {
       const key = $('[name=key]', root).value.trim(), base = $('[name=base]', root).value.trim(), email = $('[name=email]', root).value.trim();

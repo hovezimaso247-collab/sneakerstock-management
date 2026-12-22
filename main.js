@@ -454,6 +454,7 @@ async function platformStatus() {
     let cookies = 0; try { const host = new URL(c.url).hostname.split('.').slice(-2).join('.'); cookies = (await session.fromPartition(platPartition(c.id)).cookies.get({})).filter(k => String(k.domain).replace(/^\./, '').endsWith(host)).length; } catch (_) {}
     const def = PL.defFor(c); const apiConf = (svc.getSettings(db).platformApi || {})[c.id];
     out.push({ id: c.id, name: c.name, url: c.url, session: cookies > 0, open: !!platWindow(c.id), reader: def ? (def.pending ? 'pending' : 'ready') : 'none', syncing: syncing.has(c.id), listUrl: def ? def.url : null,
+      docsUrl: (svc.getSettings(db).platformDocs || {})[c.id] || (/nordic/i.test(c.name + ' ' + (c.url || '')) ? 'https://cdn.nordicsneakers.dk/seller/api/docs' : ''),
       api: apiConf && apiConf.keyEnc ? { base: apiConf.base || '', email: apiConf.email || '', at: apiConf.at, hint: apiConf.hint } : null, sellUrl: sellUrlFor(c), sellClicks: (sellFor(c) || { clicks: [] }).clicks.length, checking: skuJobs.has(c.id) ? skuJobs.get(c.id).progress : null });
   }
   return out;
@@ -731,6 +732,9 @@ function registerIpc() {
   ipcMain.handle('sys:platformStatus', () => platformStatus());
   ipcMain.handle('sys:openPlatformFolder', () => { const dir = path.join(app.getPath('documents'), 'Milda platformy'); fs.mkdirSync(dir, { recursive: true }); shell.openPath(dir); return true; });
   ipcMain.handle('sys:platformSync', (_, id) => syncPlatform(id));
+  // the API docs may live outside the platform's own pages: open them in the platform's window (its sign-in is there)
+  ipcMain.handle('sys:platformDocs', (_, id, url) => { const p = platOf(id); url = String(url || '').trim(); if (!/^https:\/\//i.test(url)) throw new Error('Adresa musí začínat https://');
+    const docs = { ...(svc.getSettings(db).platformDocs || {}), [p.id]: url }; svc.setSettings(db, { platformDocs: docs }); openPlatform(p.id, url); return true; });
   ipcMain.handle('sys:platformFind', (_, id, t) => findOnPlatform(id, t || {}));
   ipcMain.handle('sys:platformPrepare', (_, id, t) => prepareListing(id, t || {}));
   ipcMain.handle('sys:platformApiSave', (_, id, o) => savePlatformApi(id, o || {}));
