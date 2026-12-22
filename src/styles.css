@@ -315,3 +315,12 @@ button.pill.tg:hover { filter: brightness(1.25); }
 .goal .big { font-size: 20px; }
 .goal details summary { cursor: pointer; margin-bottom: 4px; }
 .f a.small { color: var(--blue); }
+/* investment search results */
+.sresults { max-height: 30vh; overflow: auto; margin: 0 0 12px; display: flex; flex-direction: column; gap: 4px; }
+.sresults:empty { display: none; }
+.sres { display: grid; grid-template-columns: 110px minmax(0, 1fr) auto 150px; gap: 10px; align-items: center; padding: 9px 12px; border-radius: 10px; background: var(--surface2); border: 1px solid transparent; cursor: pointer; }
+.sres:hover { border-color: var(--line2); }
+.sres.on { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, var(--surface2)); }
+.sres .sym { font-weight: 700; font-family: ui-monospace, Consolas, monospace; }
+.sres .nm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sres .ex { color: var(--muted); font-size: 12px; text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

@@ -15,10 +15,10 @@ function assetDialog(a, done) {
   modal(`<h2>${isNew ? 'Nová investice' : 'Upravit investici'}</h2>
     <p class="small muted">Symbol je kód z Yahoo Finance, podle něj se načítají ceny a historie. Např. <b>VWCE.DE</b> (Vanguard FTSE All-World), <b>CSPX.L</b> (S&amp;P 500), <b>BTC-EUR</b>, <b>ETH-EUR</b>. Když symbol nevíš, vyhledej ho.</p>
     <div class="row" style="gap:8px;margin-bottom:8px"><input type="search" id="isrch" placeholder="Hledat (např. vanguard all world, bitcoin)" style="flex:1"><button class="btn" id="igo" type="button">Hledat</button></div>
-    <div class="list" id="ires" style="max-height:28vh;overflow:auto"></div>
+    <div id="ires" class="sresults"></div>
     <div class="form three">
-      <label class="f">Typ<select name="kind">${opts(Object.entries(KIND), a.kind)}</select></label>
       <label class="f wide">Název <b>*</b><input type="text" name="name" value="${esc(a.name || '')}"></label>
+      <label class="f">Typ<select name="kind">${opts(Object.entries(KIND), a.kind)}</select></label>
       <label class="f">Symbol (Yahoo)<input type="text" name="symbol" value="${esc(a.symbol || '')}" placeholder="VWCE.DE"></label>
       <label class="f">Měna<input type="text" name="currency" value="${esc(a.currency || 'EUR')}" maxlength="3"></label>
       <label class="f">Ruční cena <span class="muted small">(jen když se cena nenačítá)</span><input type="text" name="manual_price" inputmode="decimal" value="${a.manual_price != null ? String(a.manual_price).replace('.', ',') : ''}"></label>
@@ -26,9 +26,10 @@ function assetDialog(a, done) {
     </div>
     <div class="foot">${isNew ? '' : `<button class="btn danger ghost" data-del>${ic('trash')}Smazat i s nákupy</button>`}<span class="sp"></span><button class="btn" data-close>Zrušit</button><button class="btn primary" data-save>${isNew ? 'Přidat' : 'Uložit'}</button></div>`, (root, close) => {
     $('[data-close]', root).onclick = close;
-    const search = async () => { const v = $('#isrch', root).value.trim(); if (!v) return; $('#ires', root).innerHTML = '<p class="muted small">Hledám…</p>';
-      try { const r = await sys('invSearch', v); $('#ires', root).innerHTML = r.map((x, i) => `<button type="button" class="li pairrow" data-i="${i}" style="width:100%;text-align:left"><span class="sp"><b>${esc(x.symbol)}</b> ${esc(x.name)} <span class="muted small">${esc(x.type)} · ${esc(x.exchange)}</span></span></button>`).join('') || '<p class="muted small">Nic nenalezeno.</p>';
-        $$('[data-i]', root).forEach(b => b.onclick = async () => { const x = r[+b.dataset.i]; $('[name=symbol]', root).value = x.symbol; $('[name=name]', root).value = $('[name=name]', root).value || x.name; $('[name=kind]', root).value = x.kind;
+    const search = async () => { const v = $('#isrch', root).value.trim(); if (!v) return; $('#ires', root).innerHTML = '<p class="muted small" style="padding:8px 4px">Hledám…</p>';
+      try { const r = await sys('invSearch', v); $('#ires', root).innerHTML = r.length ? r.map((x, i) => `<div class="sres" data-i="${i}" role="button" tabindex="0">
+            <span class="sym">${esc(x.symbol)}</span><span class="nm">${esc(x.name)}</span><span class="pill ${x.kind === 'crypto' ? 'warn' : ''}">${esc(x.type === 'CRYPTOCURRENCY' ? 'Krypto' : x.type)}</span><span class="ex">${esc(x.exchange)}</span></div>`).join('') : '<p class="muted small" style="padding:8px 4px">Nic nenalezeno.</p>';
+        $$('[data-i]', root).forEach(b => b.onclick = async () => { const x = r[+b.dataset.i]; $$('.sres', root).forEach(e => e.classList.toggle('on', e === b)); $('[name=symbol]', root).value = x.symbol; $('[name=name]', root).value = $('[name=name]', root).value || x.name; $('[name=kind]', root).value = x.kind;
           try { const l = await sys('invLookup', x.symbol); if (l.currency) $('[name=currency]', root).value = l.currency; toast(`${x.symbol}: ${q(l.price, 4)} ${l.currency || ''}`); } catch (_) {} }); }
       catch (e) { $('#ires', root).innerHTML = `<p class="small down">${esc(e.message || String(e))} Symbol můžeš napsat ručně.</p>`; } };
     $('#igo', root).onclick = search; $('#isrch', root).onkeydown = (e) => { if (e.key === 'Enter') search(); };
