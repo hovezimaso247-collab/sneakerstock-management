@@ -535,6 +535,50 @@ async function apiRequestSku(rowId) {
   await api.requestProduct(row.sku, `Please add ${row.sku}${row.name ? ' (' + row.name + ')' : ''}. Requested from Milda Stock Manager.`);
   svc.setPlatformSku(db, row.id, { status: 'requested', note: 'požádáno přes API' }); send('data:changed', { what: 'skus' }); return true;
 }
+// ---- investments: prices and history from Yahoo Finance ----
+const INV = require('./lib/invest');
+const yget = async (url) => { const r = await net.fetch(url, { headers: { 'User-Agent': CHROME_UA, Accept: 'application/json' } }); if (!r.ok) throw new Error(`Yahoo Finance odpověděl chybou ${r.status}.`); return r.json(); };
+async function invRefresh() {
+  const assets = db.all('SELECT * FROM inv_assets'); const errors = []; let ok = 0;
+  for (const a of assets.filter(x => x.symbol)) { try { svc.storePrices(db, a.id, INV.parseChart(await yget(INV.chartUrl(a.symbol)))); ok++; } catch (e) { errors.push(`${a.name} (${a.symbol}): ${e.message}`); } }
+  const curs = [...new Set(db.all('SELECT currency FROM inv_assets').map(r => r.currency).filter(c => c && c !== 'CZK'))];
+  for (const c of curs) { try { svc.storeFx(db, c, INV.parseChart(await yget(INV.chartUrl(INV.fxSymbol(c))))); } catch (e) { errors.push(`kurz ${c}/CZK: ${e.message}`); } }
+  svc.setSettings(db, { invRefreshedAt: new Date().toISOString() });
+  return { ok, errors };
+}
+async function invSearch(q) { return INV.parseSearch(await yget(INV.searchUrl(q))); }
+async function invLookup(symbol) { const p = INV.parseChart(await yget(INV.chartUrl(symbol, '5d', '1d'))); return { currency: p.currency, price: p.price, name: p.name }; }
+
+// ---- shipping labels: Zásilkovna API (password kept encrypted), PDFs in the app's folder ----
+const PK = require('./lib/packeta');
+const labelsDir = () => { const d = path.join(app.getPath('userData'), 'labels'); fs.mkdirSync(d, { recursive: true }); return d; };
+function labelsConf() { const c = svc.getSettings(db).labels || {}; return { packeta: !!c.packetaEnc, hint: c.packetaHint || '', eshop: c.eshop || '', format: c.format || 'A6 on A6', homeCarrierId: c.homeCarrierId || 106, autoOpen: c.autoOpen !== false, dpd: false }; }
+function packetaKey() { const c = svc.getSettings(db).labels || {}; if (!c.packetaEnc) return null; try { return safeStorage.decryptString(Buffer.from(c.packetaEnc, 'base64')); } catch (_) { return null; } }
+function labelsSave(o) {
+  const c = { ...(svc.getSettings(db).labels || {}) };
+  if (o.packetaPassword) { if (!safeStorage.isEncryptionAvailable()) throw new Error('Windows teď neumí heslo bezpečně uložit.'); const k = String(o.packetaPassword).trim(); c.packetaEnc = safeStorage.encryptString(k).toString('base64'); c.packetaHint = '…' + k.slice(-4); }
+  if (o.removePacketa) { delete c.packetaEnc; delete c.packetaHint; }
+  if ('eshop' in o) c.eshop = String(o.eshop || '').trim(); if (PK.FORMATS.includes(o.format)) c.format = o.format;
+  if (o.homeCarrierId) c.homeCarrierId = Number(o.homeCarrierId) || 106; if ('autoOpen' in o) c.autoOpen = !!o.autoOpen;
+  svc.setSettings(db, { labels: c }); return labelsConf();
+}
+const packeta = () => { const k = packetaKey(); if (!k) throw new Error('Nejdřív ulož API heslo Zásilkovny (tlačítko Nastavení na stránce Dopravní štítky).'); return PK.client(k, { fetchFn: (u, o) => net.fetch(u, o) }); };
+async function labelPdfFile(api, packetId, barcode) { const conf = labelsConf(); const buf = await api.labelPdf(packetId, conf.format); const file = path.join(labelsDir(), `${(barcode || packetId).replace(/[^A-Za-z0-9-]/g, '')}.pdf`); fs.writeFileSync(file, buf); return file; }
+async function labelCreate(form) {
+  const o = svc.labelInput(form);
+  if (o.carrier === 'dpd') throw new Error('DPD zatím napojené není: potřebuju přístup k DPD API a jeho dokumentaci (viz Nastavení štítků).');
+  const conf = labelsConf(); const api = packeta();
+  if (!o.number) o.number = 'MSM' + Date.now().toString(36).toUpperCase();
+  const res = await api.createPacket(PK.attributes(o, { eshop: conf.eshop, homeCarrierId: conf.homeCarrierId }));
+  try { res.file = await labelPdfFile(api, res.id, res.barcode); } catch (e) { res.error = `Zásilka je vytvořená, ale štítek se nestáhl: ${e.message}`; }
+  const id = svc.saveLabel(db, o, res);
+  if (res.file && conf.autoOpen) shell.openPath(res.file);
+  send('data:changed', { what: 'sales' }); return { id, barcode: res.barcodeText || res.barcode, error: res.error || null };
+}
+async function labelRefetch(id) { const l = db.get('SELECT * FROM ship_labels WHERE id = ?', id); if (!l || !l.packet_id) throw new Error('Štítek nemá číslo zásilky.'); const file = await labelPdfFile(packeta(), l.packet_id, l.barcode); svc.setLabelFile(db, id, file); db.run("UPDATE ship_labels SET status = 'created', error = NULL WHERE id = ?", id); shell.openPath(file); return true; }
+async function labelCancel(id) { const l = db.get('SELECT * FROM ship_labels WHERE id = ?', id); if (!l || !l.packet_id) throw new Error('Štítek nemá číslo zásilky.'); const k = packetaKey(); if (!k) throw new Error('Chybí API heslo Zásilkovny.');
+  const r = await net.fetch(PK.URL, { method: 'POST', headers: { 'Content-Type': 'application/xml; charset=utf-8' }, body: `<cancelPacket>${PK.tag('apiPassword', k)}${PK.tag('packetId', l.packet_id)}</cancelPacket>` }); const out = PK.parse(await r.text());
+  if (!out.ok) throw new Error(`Zásilkovna zásilku nezrušila: ${out.error}`); db.run("UPDATE ship_labels SET status = 'cancelled' WHERE id = ?", id); return true; }
 async function platformStatus() {
   const out = [];
   for (const c of svc.listingChannels(db)) {
@@ -787,7 +831,7 @@ function registerIpc() {
     try {
       let r = svc[method](db, ...args);
       // encrypted keys never leave the main process
-      if (r && typeof r === 'object' && (method === 'getSettings' || method === 'setSettings')) { r = { ...r }; delete r.platformApi; if (r.cloudflare) { r.cloudflare = { ...r.cloudflare }; delete r.cloudflare.tokenEnc; } }
+      if (r && typeof r === 'object' && (method === 'getSettings' || method === 'setSettings')) { r = { ...r }; delete r.platformApi; delete r.labels; if (r.cloudflare) { r.cloudflare = { ...r.cloudflare }; delete r.cloudflare.tokenEnc; } }
       for (const n of svc.drainNotices()) notify(n.title, n.body, n.nav);
       return r;
     } catch (e) {
@@ -823,6 +867,16 @@ function registerIpc() {
   // the API docs may live outside the platform's own pages: open them in the platform's window (its sign-in is there)
   ipcMain.handle('sys:platformDocs', (_, id, url) => { const p = platOf(id); url = String(url || '').trim(); if (!/^https:\/\//i.test(url)) throw new Error('Adresa musí začínat https://');
     const docs = { ...(svc.getSettings(db).platformDocs || {}), [p.id]: url }; svc.setSettings(db, { platformDocs: docs }); openPlatform(p.id, url); return true; });
+  ipcMain.handle('sys:invRefresh', () => invRefresh());
+  ipcMain.handle('sys:invSearch', (_, q) => invSearch(String(q || '')));
+  ipcMain.handle('sys:invLookup', (_, sym) => invLookup(String(sym || '')));
+  ipcMain.handle('sys:labelsConf', () => labelsConf());
+  ipcMain.handle('sys:labelsSave', (_, o) => labelsSave(o || {}));
+  ipcMain.handle('sys:labelCreate', (_, f) => labelCreate(f || {}));
+  ipcMain.handle('sys:labelOpen', (_, id) => { const l = db.get('SELECT file FROM ship_labels WHERE id = ?', id); if (!l || !l.file || !fs.existsSync(l.file)) throw new Error('Soubor se štítkem chybí, stáhni ho znovu.'); shell.openPath(l.file); return true; });
+  ipcMain.handle('sys:labelRefetch', (_, id) => labelRefetch(Number(id)));
+  ipcMain.handle('sys:labelCancel', (_, id) => labelCancel(Number(id)));
+  ipcMain.handle('sys:labelDelete', (_, id) => { const f = svc.deleteLabel(db, Number(id)); if (f && fs.existsSync(f)) try { fs.unlinkSync(f); } catch (_) {} return true; });
   ipcMain.handle('sys:apiDelist', (_, taskId) => apiDelist(Number(taskId)));
   ipcMain.handle('sys:apiListInfo', (_, ch, itemId) => apiListInfo(Number(ch), Number(itemId)));
   ipcMain.handle('sys:apiList', (_, ch, o) => apiList(Number(ch), o || {}));

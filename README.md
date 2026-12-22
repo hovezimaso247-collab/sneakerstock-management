@@ -2,7 +2,7 @@
 
 Desktopová aplikace pro Windows na sklad, nákupy, prodeje a vratky sneakers a streetwearu.
 
-**Verze 2.6.2** obsahuje:
+**Verze 2.7** obsahuje:
 - **Sklady:** hlavní, vlastní a externí, s provizí nebo pevnou částkou pro vlastníka, archivací a historií přesunů. Příjem zboží: kontrolované kusy se odklikávají a hned přesouvají do hlavního skladu.
 - **Sklad zboží:** filtry, hledání a hromadné akce (sklad, stav zboží, zalistování, status, umístění, cena, smazání). U každého kusu jde označit, na kterých platformách je zalistovaný, a aplikace ukáže, kde ještě chybí. Automaticky dohledané obrázky se ukládají jen s bílým pozadím a obrázky s tmavým pozadím jde najít a odebrat. Obrázky bot se samy otočí špičkou doprava. Stav zboží jde kombinovat (Krabice bez víka, B-grade, Oranžová krabice, Refurbished). Produkty mají fotky, které aplikace umí sama dohledat podle SKU na StockX (i ze 360° obrázku) a jako záloha na GOAT.
 - **Nákupy:** nákup rovnou vytvoří kusy ve vybraném skladu a můžeš k němu přiložit doklad a sledovací číslo zásilky.
@@ -12,6 +12,10 @@ Desktopová aplikace pro Windows na sklad, nákupy, prodeje a vratky sneakers a 
 - **Inzeráty:** po každém prodeji úkoly co stáhnout nebo znovu vystavit (stejný kus převezme inzeráty a vystaví se znovu tam, kde se prodal; poslední kus se stáhne odevšad), přihlášení k prodejním platformám přímo v aplikaci, načtení aktivních inzerátů z Hypeboost, PIKASTORE, NordicSneakers, PureKickz, Sellect a The Beast (kusy skladem se samy označí jako zalistované, podle SKU nebo názvu a velikosti) s přehledem nespárovaných inzerátů a kusů, které na platformě už nejsou. Záložka Chybí zalistovat ukazuje, co z hlavního skladu chybí na kterých platformách. API klíče platforem se ukládají zašifrovaně ve Windows. Nespárované inzeráty jde napárovat ručně (aplikace si párování pamatuje), zalistování jde označit jedním kliknutím, a úkoly po prodeji umí najít inzerát na platformě (s označeným tlačítkem pro smazání) nebo otevřít formulář nového inzerátu s napsaným SKU.
 - **NordicSneakers přes Seller API** (klíč uložený zašifrovaně): načtení inzerátů včetně konsignace, nové objednávky se zapíšou jako prodej jedním kliknutím, vystavení (Margin scheme, s nejnižší nabídkou jako vodítkem), stažení inzerátu, kontrola SKU v katalogu a žádost o přidání SKU. Objednávky, které už jsou zapsané jako prodej (z importu nebo ručně), jde napárovat k existujícímu prodeji, i automaticky.
 - **Vratky do skladu:** jedním kliknutím u vratky nebo hromadně; vratky z importu dostanou nový kus podle prodeje. Vratka se může vracet k dřívějším stavům (kus pak zase čeká na vratku).
+- **Dopravní štítky:** štítky Zásilkovny přes její API (výdejní místo i na adresu, dobírka), PDF k tisku, sledovací číslo se zapíše k prodeji, zrušení zásilky. DPD čeká na přístup k API.
+- **Objednávky:** soukromé objednávky mimo podnikání (stav, doručení do, sledovací číslo).
+- **Investice:** ETF a krypto z nákupů a prodejů, ceny a historie z Yahoo Finance, hodnota a vloženo v čase v Kč.
+- **Cíle:** krátkodobé a dlouhodobé cíle s cílovou částkou, našetřeno, kolik měsíčně chybí, historie vkladů.
 - **SKU:** pro každou platformu seznam SKU, která platforma nemá v katalogu (aplikace je sama vyzkouší ve formuláři nového inzerátu, i když se otevírá tlačítkem v okénku), s označením „Požádáno“ a kopírováním seznamu pro obchod.
 - **Statistiky:** tržby, zisk, marže, ROI (i po nákladech), počet kusů, průměrná cena a zisk, doba prodeje, vratky a náklady se srovnáním s předchozím obdobím; graf tržeb a zisku; rozpad podle platforem, značek, modelů, velikostí, stavu, skladů a toho, kam šly peníze; stáří skladu a nejdéle ležící kusy.
 - **Kalendář:** připomínky s časem, barvou a poznámkou, upozornění ve Windows (i týden a den předem), kopírování na stejný den v dalších měsících, nevyřízené připomínky v Přehledu.

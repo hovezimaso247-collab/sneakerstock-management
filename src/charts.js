@@ -78,12 +78,12 @@
   }
 
   // several lines over the same labels: series = [{ values, color, name }]
-  function lines(host, series, labels, { height = 200, fmtY } = {}) {
+  function lines(host, series, labels, { height = 200, fmtY, fmtTip } = {}) {
     host.innerHTML = ''; const f = frame(host, height, Math.max(...series.flatMap(x => x.values)), fmtY);
     const X = i => f.pad.l + i / (labels.length - 1) * f.iw, Y = v => f.pad.t + f.ih - Math.min(v, f.top) / f.top * f.ih;
     for (const sr of series) el('path', { d: sr.values.map((v, i) => `${i ? 'L' : 'M'}${X(i).toFixed(1)},${Y(v).toFixed(1)}`).join(''), class: 'ln', pathLength: 1, style: `stroke:${sr.color}` }, f.s);
     const hit = el('rect', { x: f.pad.l, y: f.pad.t, width: f.iw, height: f.ih, fill: 'transparent' }, f.s);
-    hit.addEventListener('mousemove', e => { const r = f.s.getBoundingClientRect(); const i = Math.max(0, Math.min(labels.length - 1, Math.round(((e.clientX - r.left) / r.width * f.w - f.pad.l) / f.iw * (labels.length - 1)))); showTip(e, `${labels[i]}<br>${series.map(sr => `${sr.name}: <b>${sr.values[i]}${fmtY ? '' : ''}</b>`).join('<br>')}`); });
+    hit.addEventListener('mousemove', e => { const r = f.s.getBoundingClientRect(); const i = Math.max(0, Math.min(labels.length - 1, Math.round(((e.clientX - r.left) / r.width * f.w - f.pad.l) / f.iw * (labels.length - 1)))); showTip(e, `${labels[i]}<br>${series.map(sr => `${sr.name}: <b>${fmtTip ? fmtTip(sr.values[i]) : sr.values[i]}</b>`).join('<br>')}`); });
     hit.addEventListener('mouseleave', hideTip);
     const every = Math.ceil(labels.length / Math.max(2, Math.floor(f.iw / 60))); xLabels(f, labels.map(l => ({ label: l })), X, every);
     host.appendChild(f.s);

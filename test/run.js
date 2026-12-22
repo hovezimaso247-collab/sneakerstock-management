@@ -593,6 +593,72 @@ const throwsMsg = (fn, re) => assert.throws(fn, (e) => re.test(e.message));
     const d = S.dashboard(dr, { from: '2026-12-01', to: '2026-12-31' }); assert.equal(Math.round(d.totals.roi), 30);
     ok('ROI ve statistikách a v přehledu (i po nákladech)');
   }
+  // ---- 2.7: private orders, investments, shipping labels ----
+  await (async () => {
+    const dp = new Db(':memory:'); S._seed(dp);
+    // private orders
+    const o1 = S.savePrivateOrder(dp, { date: '2026-12-20', shop: 'Alza', item: 'Sluchátka', price: '7 990', currency: 'CZK', tracking_no: 'Z 123 4567 890', carrier: 'zasilkovna', eta: '2026-12-21', status: 'na_ceste' });
+    S.savePrivateOrder(dp, { date: '2026-12-01', item: 'Bunda', status: 'doruceno' });
+    assert.throws(() => S.savePrivateOrder(dp, { date: '2026-12-01' }), /objednal/);
+    let L = S.listPrivateOrders(dp, { status: 'open' }); assert.equal(L.rows.length, 1); assert.equal(L.rows[0].tracking_no, 'Z1234567890'); assert.equal(L.spentOpen, 799000); assert.equal(L.onWay, 1);
+    S.setPrivateOrderStatus(dp, o1, 'doruceno'); assert.equal(S.listPrivateOrders(dp, { status: 'open' }).rows.length, 0); assert.equal(S.listPrivateOrders(dp, { q: 'bunda' }).rows.length, 1);
+    // investments: 2 ETF buys + 1 partial sell, BTC with history; values in Kč
+    const INV = require('../lib/invest');
+    const etf = S.saveAsset(dp, { kind: 'etf', name: 'Vanguard FTSE All-World', symbol: 'vwce.de', currency: 'EUR' });
+    const btc = S.saveAsset(dp, { kind: 'crypto', name: 'Bitcoin', symbol: 'BTC-EUR', currency: 'EUR' });
+    S.saveInvTx(dp, { asset_id: etf, date: '2026-01-05', qty: '10', price: '100', fees: '2', fx_rate: '25' });
+    S.saveInvTx(dp, { asset_id: etf, date: '2026-06-01', qty: '10', price: '120', fx_rate: '24' });
+    S.saveInvTx(dp, { asset_id: etf, date: '2026-09-01', type: 'sell', qty: '5', price: '130', fx_rate: '24' });
+    assert.throws(() => S.saveInvTx(dp, { asset_id: etf, date: '2026-10-01', type: 'sell', qty: '100', price: '1', fx_rate: '24' }), /držíš jen 15/);
+    S.saveInvTx(dp, { asset_id: btc, date: '2026-03-01', qty: '0,01', price: '60000', fx_rate: '25' });
+    const yahoo = (closes, cur, price) => ({ chart: { result: [{ meta: { currency: cur, regularMarketPrice: price }, timestamp: closes.map(c => Date.parse(c[0] + 'T00:00:00Z') / 1000), indicators: { quote: [{ close: closes.map(c => c[1]) }] } }] } });
+    const pe = INV.parseChart(yahoo([['2026-01-05', 100], ['2026-06-01', 120], ['2026-12-14', 140]], 'EUR', 140)); assert.equal(pe.points.length, 3); assert.equal(pe.price, 140);
+    S.storePrices(dp, etf, pe); S.storePrices(dp, btc, INV.parseChart(yahoo([['2026-03-02', 60000], ['2026-12-14', 80000]], 'EUR', 80000)));
+    S.storeFx(dp, 'EUR', INV.parseChart(yahoo([['2026-01-05', 25], ['2026-12-14', 24.5]], 'CZK', 24.5)));
+    assert.throws(() => INV.parseChart({ chart: { result: null, error: { description: 'No data found, symbol may be delisted' } } }), /delisted/);
+    const P = S.investments(dp);
+    const e = P.rows.find(r => r.id === etf); assert.equal(e.qty, 15); assert.equal(e.symbol, 'VWCE.DE');
+    assert.equal(Math.round(e.value), Math.round(15 * 140 * 24.5)); // 51450
+    const b = P.rows.find(r => r.id === btc); assert.equal(Math.round(b.value), Math.round(0.01 * 80000 * 24.5));
+    assert.ok(P.etf.value > 0 && P.crypto.value > 0); assert.ok(P.history.length > 40); assert.equal(Math.round(P.history[P.history.length - 1].value), Math.round(P.total.value));
+    assert.ok(P.history[0].invested > 0 && P.history[0].crypto === 0);
+    assert.deepEqual(INV.parseSearch({ quotes: [{ symbol: 'VWCE.DE', longname: 'Vanguard FTSE All-World', quoteType: 'ETF', exchDisp: 'XETRA' }, { symbol: 'BTC-EUR', shortname: 'Bitcoin EUR', quoteType: 'CRYPTOCURRENCY' }, { symbol: 'X', quoteType: 'OPTION' }] }).map(x => x.kind), ['etf', 'crypto']);
+    // Zásilkovna: XML request, packet created, PDF label, faults readable
+    const PK = require('../lib/packeta'); const sent = [];
+    const fake = async (url, o) => { sent.push(o.body); const m = o.body.match(/^<(\w+)>/)[1];
+      const ok = (r) => ({ text: async () => `<response><status>ok</status><result>${r}</result></response>` });
+      if (!o.body.includes('<apiPassword>tajne</apiPassword>')) return { text: async () => '<response><status>fault</status><fault>IncorrectApiPasswordFault</fault><string>Incorrect API password.</string></response>' };
+      if (m === 'createPacket') return o.body.includes('<addressId>') ? ok('<id>1234567890</id><barcode>Z1234567890</barcode><barcodeText>Z 123 4567 890</barcodeText>') : { text: async () => '<response><status>fault</status><fault>PacketAttributesFault</fault><string>Invalid attributes</string><detail><attributes><fault><name>addressId</name><fault>Neplatné místo</fault></fault></attributes></detail></response>' };
+      if (m === 'packetLabelPdf') return ok(Buffer.from('%PDF-1.4 fake').toString('base64'));
+      return ok(''); };
+    await assert.rejects(() => PK.client('spatne', { fetchFn: fake }).createPacket({}), /Incorrect API password/);
+    const pk = PK.client('tajne', { fetchFn: fake });
+    const form = S.labelInput({ carrier: 'zasilkovna', name: 'Jan', surname: 'Novák', phone: '+420777111222', point_id: '12345', value: '3000', cod: '', weight: '1,2', currency: 'CZK', delivery: 'point' });
+    assert.throws(() => S.labelInput({ name: 'Jan', surname: 'N', phone: '1', value: '1', weight: '1', delivery: 'point' }), /výdejního místa/);
+    assert.throws(() => S.labelInput({ name: 'Jan', surname: 'N', value: '1', weight: '1', point_id: '1' }), /e-mail nebo telefon/);
+    assert.throws(() => S.labelInput({ name: 'Jan', surname: 'N', phone: '1', value: '1', weight: '1', delivery: 'home' }), /adresu/);
+    form.number = 'MSM1';
+    const res = await pk.createPacket(PK.attributes(form, { eshop: 'Milda' })); assert.equal(res.barcode, 'Z1234567890');
+    assert.ok(sent[1].includes('<addressId>12345</addressId>') && sent[1].includes('<eshop>Milda</eshop>') && !sent[1].includes('<cod>'));
+    const home = PK.attributes({ ...form, home: true, street: 'Dlouhá', house_number: '5', city: 'Praha', zip: '11000' }); assert.equal(home.addressId, 106); assert.equal(home.houseNumber, '5');
+    assert.equal((await pk.labelPdf('1234567890')).toString(), '%PDF-1.4 fake'); assert.ok(sent[2].includes('<format>A6 on A6</format>'));
+    await assert.rejects(() => pk.createPacket({ number: '1' }), /addressId: Neplatné místo/);
+    const ch = S.listingChannels(dp)[0].id; const it = S.addItems(dp, { sku: 'DD1391-100', name: 'Panda', lines: [{ size: '42', purchase_price: '2000' }] });
+    const sale = S.sellItem(dp, { item_id: it[0], channel_id: ch, price: '3000', date: '2026-12-20' });
+    assert.ok(S.salesToShip(dp).some(x => x.id === (sale.id || sale)));
+    const lid = S.saveLabel(dp, { ...form, sale_id: sale.id || sale }, { ...res, file: '/tmp/x.pdf' });
+    assert.equal(dp.get('SELECT tracking_no, carrier FROM sales WHERE id = ?', sale.id || sale).tracking_no, 'Z1234567890');
+    assert.equal(S.listLabels(dp, { q: 'novák' })[0].id, lid);
+    // goals
+    const g1 = S.saveGoal(dp, { name: 'Rezerva', target: '100 000', saved: '20000', horizon: 'long', deadline: '2027-12-22' });
+    assert.throws(() => S.saveGoal(dp, { name: 'X', target: '0' }), /větší než 0/);
+    S.addToGoal(dp, g1, { amount: '5000', note: 'výplata' }); assert.throws(() => S.addToGoal(dp, g1, { amount: '-999999' }), /ubrat nejde/);
+    let G = S.listGoals(dp); let g = G.rows[0]; assert.equal(g.saved, 2500000); assert.equal(g.left, 7500000); assert.equal(g.pct, 25); assert.ok(g.perMonth > 0); assert.equal(g.moves[0].amount, 500000);
+    assert.equal(G.long.count, 1); assert.equal(G.short.count, 0);
+    S.addToGoal(dp, g1, { amount: '75000' }); assert.ok(S.listGoals(dp).rows[0].done_at); assert.equal(S.listGoals(dp).long.count, 0); // reached → done
+    S.saveGoal(dp, { id: g1, name: 'Rezerva', target: '150000', saved: '100000', horizon: 'long' }); assert.equal(S.listGoals(dp).rows[0].moves.length, 2);
+    ok('objednávky, investice (ETF, krypto, historie v Kč), štítky Zásilkovny a cíle');
+  })();
   // ---- 2.6.1: return to stock ----
   {
     const dt = new Db(':memory:'); S._seed(dt); const ch = S.listingChannels(dt)[0].id;
