@@ -541,6 +541,32 @@ const throwsMsg = (fn, re) => assert.throws(fn, (e) => re.test(e.message));
     new Function('return ' + PL.FIND_INPUT_JS); new Function('return ' + PL.PAGE_LINES_JS);
     ok('chybí zalistovat (hlavní sklad) a seznam SKU, která platforma nemá');
   }
+  // ---- 2.5: pairing by hand, remembered pairings, the listing id on after-sale tasks ----
+  {
+    const PL = require('../lib/platforms');
+    const dq = new Db(':memory:'); S._seed(dq); const P = S.listingChannels(dq); const [A, B] = P.map(c => c.id);
+    const g = S.addItems(dq, { sku: 'HQ2037-100', name: 'Nike Air Force 1 Low Jewel', lines: [{ size: '40.5', qty: 2, purchase_price: '2000' }] });
+    const row = { id: '', name: 'AF1 "Swoosh Gems"', size: '40.5', price: '2 780 Kč', currency: 'CZK' };
+    let r = S.applyPlatformSync(dq, A, [row]); assert.equal(r.unmatched.length, 1); // The Beast shows no SKU and another name
+    const cand = S.pairCandidates(dq, { name: row.name, size: row.size }); assert.equal(cand[0].size, '40.5');
+    r = S.pairListing(dq, A, { row, item_id: g[0] }); assert.equal(r.unmatched.length, 0); assert.ok(S.getItem(dq, g[0]).listed.includes(A));
+    assert.equal(S.listAliases(dq, A)[0].key, PL.aliasKey(row));
+    r = S.applyPlatformSync(dq, A, [row, row]); assert.equal(r.matched, 2); assert.equal(r.unmatched.length, 0); // remembered: both pieces now
+    S.removeAlias(dq, A, PL.aliasKey(row)); assert.equal(S.listAliases(dq, A).length, 0);
+    // the after-sale task carries the platform's listing id; moved listings keep theirs
+    const h = S.addItems(dq, { sku: 'DD1391-100', name: 'Panda', lines: [{ size: '42', purchase_price: '2000' }] });
+    S.applyPlatformSync(dq, B, [{ id: 'L266086', sku: 'DD1391-100', name: 'Panda', size: 'EU42' }]);
+    S.setItemListings(dq, h[0], [A, B]);
+    const sale = S.sellItem(dq, { item_id: h[0], channel_id: A, price: '3000', date: '2026-12-22' });
+    const tk = S.listListingTasks(dq).find(t => t.channel_id === B && t.kind === 'delist'); assert.equal(tk.ext_id, 'L266086');
+    // the table of what is left to list: one click marks / unmarks
+    S.toggleGroupListing(dq, { product_id: S.getItem(dq, g[0]).product_id, size: '40.5', channel_id: B, on: true });
+    assert.equal(S.missingListings(dq).rows.find(x => x.size === '40.5').per[B], 1);
+    S.toggleGroupListing(dq, { product_id: S.getItem(dq, g[0]).product_id, size: '40.5', channel_id: B, on: false });
+    assert.equal(S.missingListings(dq).rows.find(x => x.size === '40.5').per[B], 0);
+    new Function('return ' + PL.findRowJs({ ext_id: 'L1', name: 'x', size: '42' }));
+    ok('ruční párování (zapamatuje se), ID inzerátu u úkolů po prodeji, rychlé označení v Chybí zalistovat');
+  }
   // ---- picture search helpers (StockX, 360°, GOAT) ----
   {
     const X = require('../lib/stockx');

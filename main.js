@@ -334,14 +334,14 @@ async function syncPlatform(id) {
   syncing.set(plat.id, job); return job;
 }
 // ---- API keys of the platforms: kept encrypted by Windows, never shown again or sent to the window ----
-function savePlatformApi(id, { key, base }) {
+function savePlatformApi(id, { key, base, email }) {
   const plat = platOf(id); key = String(key || '').trim(); const old = (svc.getSettings(db).platformApi || {})[plat.id];
-  if (!key && old && old.keyEnc) { const conf = svc.getSettings(db).platformApi || {}; svc.setSettings(db, { platformApi: { ...conf, [plat.id]: { ...old, base: String(base || '').trim() } } }); return platformStatus(); }
+  if (!key && old && old.keyEnc) { const conf = svc.getSettings(db).platformApi || {}; svc.setSettings(db, { platformApi: { ...conf, [plat.id]: { ...old, base: String(base || '').trim(), email: String(email || '').trim() } } }); return platformStatus(); }
   if (!key) throw new Error('Vlož API klíč.');
   if (!safeStorage.isEncryptionAvailable()) throw new Error('Windows teď neumí klíč bezpečně uložit, zkus to po restartu aplikace.');
   if (base && !/^https:\/\//i.test(String(base).trim())) throw new Error('Adresa API musí začínat https://');
   const conf = svc.getSettings(db).platformApi || {};
-  svc.setSettings(db, { platformApi: { ...conf, [plat.id]: { keyEnc: safeStorage.encryptString(key).toString('base64'), base: String(base || '').trim(), at: new Date().toISOString(), hint: '…' + key.slice(-4) } } });
+  svc.setSettings(db, { platformApi: { ...conf, [plat.id]: { keyEnc: safeStorage.encryptString(key).toString('base64'), base: String(base || '').trim(), email: String(email || '').trim(), at: new Date().toISOString(), hint: '…' + key.slice(-4) } } });
   svc.addLog(db, 'sklad', `${plat.name}: uložen API klíč`);
   return platformStatus();
 }
@@ -398,13 +398,36 @@ async function checkSkus(id, { all = false } = {}) {
     return { ...job.progress, stopped: job.stop };
   } finally { skuJobs.delete(plat.id); if (!w.isDestroyed()) { w.setTitle(plat.name); w.loadURL(plat.url).catch(() => {}); } send('data:changed', { what: 'skus' }); }
 }
+// ---- after a sale: show the listing to take down / open the form for a new one, the person confirms on the platform ----
+async function findOnPlatform(id, t) {
+  const plat = platOf(id); const def = PL.defFor(plat);
+  const w = openPlatform(plat.id, null, { quiet: false });
+  await loadIn(w, def ? def.url : plat.url); await wait(1500);
+  const look = () => w.webContents.executeJavaScript(PL.findRowJs(t), true).catch(() => ({ found: false }));
+  let r = await look();
+  for (let p = 0; !r.found && def && p < 60; p++) {
+    if (def.paging === 'scroll') { await w.webContents.executeJavaScript('window.scrollTo(0, document.body.scrollHeight); true', true).catch(() => {}); await wait(1200); }
+    else if (def.paging === 'link') { const next = await w.webContents.executeJavaScript(PL.script(def.next), true).catch(() => null); if (!next) break; await loadIn(w, next); await wait(800); }
+    else if (def.paging === 'click') { const moved = await w.webContents.executeJavaScript(PL.script(def.next), true).catch(() => false); if (!moved) break; await wait(2000); }
+    else break;
+    r = await look();
+  }
+  w.focus(); return r;
+}
+async function prepareListing(id, { sku, name }) {
+  const plat = platOf(id); const sell = sellFor(plat);
+  if (!sell) { openPlatform(plat.id); return { form: false }; }
+  const w = openPlatform(plat.id, null, { quiet: false });
+  try { await checkOneSku(w, sell, sku, name); } catch (_) { return { form: true, typed: false }; }
+  w.focus(); return { form: true, typed: true };
+}
 async function platformStatus() {
   const out = [];
   for (const c of svc.listingChannels(db)) {
     let cookies = 0; try { const host = new URL(c.url).hostname.split('.').slice(-2).join('.'); cookies = (await session.fromPartition(platPartition(c.id)).cookies.get({})).filter(k => String(k.domain).replace(/^\./, '').endsWith(host)).length; } catch (_) {}
     const def = PL.defFor(c); const apiConf = (svc.getSettings(db).platformApi || {})[c.id];
     out.push({ id: c.id, name: c.name, url: c.url, session: cookies > 0, open: !!platWindow(c.id), reader: def ? (def.pending ? 'pending' : 'ready') : 'none', syncing: syncing.has(c.id), listUrl: def ? def.url : null,
-      api: apiConf && apiConf.keyEnc ? { base: apiConf.base || '', at: apiConf.at, hint: apiConf.hint } : null, sellUrl: sellUrlFor(c), sellClicks: (sellFor(c) || { clicks: [] }).clicks.length, checking: skuJobs.has(c.id) ? skuJobs.get(c.id).progress : null });
+      api: apiConf && apiConf.keyEnc ? { base: apiConf.base || '', email: apiConf.email || '', at: apiConf.at, hint: apiConf.hint } : null, sellUrl: sellUrlFor(c), sellClicks: (sellFor(c) || { clicks: [] }).clicks.length, checking: skuJobs.has(c.id) ? skuJobs.get(c.id).progress : null });
   }
   return out;
 }
@@ -681,6 +704,8 @@ function registerIpc() {
   ipcMain.handle('sys:platformStatus', () => platformStatus());
   ipcMain.handle('sys:openPlatformFolder', () => { const dir = path.join(app.getPath('documents'), 'Milda platformy'); fs.mkdirSync(dir, { recursive: true }); shell.openPath(dir); return true; });
   ipcMain.handle('sys:platformSync', (_, id) => syncPlatform(id));
+  ipcMain.handle('sys:platformFind', (_, id, t) => findOnPlatform(id, t || {}));
+  ipcMain.handle('sys:platformPrepare', (_, id, t) => prepareListing(id, t || {}));
   ipcMain.handle('sys:platformApiSave', (_, id, o) => savePlatformApi(id, o || {}));
   ipcMain.handle('sys:platformApiRemove', (_, id) => removePlatformApi(id));
   ipcMain.handle('sys:skuCheck', (_, id, o) => checkSkus(id, o || {}));

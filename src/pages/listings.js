@@ -25,7 +25,7 @@ async function render(m, st, extra, alive) {
           <div class="list">${r.gone.map(g => `<div class="li"><span class="sp">${esc(g.name)} <span class="muted">vel. ${esc(g.size)}${g.sku ? ' · ' + esc(g.sku) : ''}</span></span><button class="btn sm ghost" data-unmark="${p.id}:${g.id}">Odznačit</button></div>`).join('')}</div>
           <div class="row" style="margin:6px 0 10px"><button class="btn sm" data-unmarkall="${p.id}">Odznačit všech ${num(r.gone.length)}</button></div>` : ''}
         ${r.unmatched.length ? `<p><b>Na platformě, ale nenašel jsem je skladem</b></p>
-          <div class="list">${r.unmatched.map(u => `<div class="li"><span class="sp">${esc(u.name)} <span class="muted">vel. ${esc(u.size)}${u.sku ? ' · ' + esc(u.sku) : ''}${u.price ? ' · ' + esc(u.price) : ''}</span></span><span class="muted">${esc(u.reason)}</span></div>`).join('')}</div>` : ''}
+          <div class="list">${r.unmatched.map(u => `<div class="li"><span class="sp">${esc(u.name)} <span class="muted">vel. ${esc(u.size)}${u.sku ? ' · ' + esc(u.sku) : ''}${u.price ? ' · ' + esc(u.price) : ''}</span></span><span class="muted">${esc(u.reason)}</span><button class="btn sm" data-pair="${p.id}:${r.unmatched.indexOf(u)}">Napárovat</button></div>`).join('')}</div>` : ''}
       </div>` : ''}</div>`; };
   if (!alive()) return;
   const task = (t) => `<div class="li task ${t.stale ? 'stale' : ''}">
@@ -33,7 +33,9 @@ async function render(m, st, extra, alive) {
       <span class="sp"><b>${esc(t.name)}</b> <span class="muted small">vel. ${esc(t.size)}${t.sku ? ' · ' + esc(t.sku) : ''}</span><br>
         <span class="small">${t.kind === 'relist' ? `na <b>${esc(t.channel_name)}</b>: stejný kus je skladem${t.purchase_price != null ? ` (nákup ${kc0(t.purchase_price)})` : ''}, inzeráty na ostatních platformách zůstaly` : `z <b>${esc(t.channel_name)}</b>: poslední kus${t.sold_on ? `, prodán na ${esc(t.sold_on)}` : ''}`}${t.sale_date ? ` · ${C.fmtDate(t.sale_date)}` : ''}</span>
         ${t.stale ? '<br><span class="small muted">Tenhle kus už mezitím není skladem, úkol můžeš přeskočit.</span>' : ''}</span>
-      <button class="btn sm" data-open="${t.channel_id}" title="Otevřít ${esc(t.channel_name)} v aplikaci">${ic('globe')}Otevřít</button>
+      ${t.kind === 'delist' ? `<button class="btn sm" data-find="${t.id}" title="Otevře ${esc(t.channel_name)}, najde inzerát a označí tlačítko pro smazání">${ic('eye')}Najít inzerát</button>`
+        : `<button class="btn sm" data-prep="${t.id}" title="Otevře formulář nového inzerátu na ${esc(t.channel_name)} a napíše SKU">${ic('plus')}Připravit inzerát</button>`}
+      <button class="btn sm ghost" data-open="${t.channel_id}" title="Otevřít ${esc(t.channel_name)} v aplikaci">${ic('globe')}Otevřít</button>
       <button class="btn sm primary" data-done="${t.id}">${ic('check')}Hotovo</button>
       <button class="btn sm ghost" data-skip="${t.id}">Přeskočit</button></div>`;
   m.innerHTML = `
@@ -48,6 +50,7 @@ async function render(m, st, extra, alive) {
     ${st.tab === 'plats' ? `
     <div class="panel"><h2>Platformy ${plats.some(p => p.reader === 'ready' && p.session) ? '<button class="btn sm" id="syncall" style="float:right">' + ic('sync') + 'Načíst inzeráty ze všech</button>' : ''}</h2>
       <p class="small muted" style="margin-top:-6px">Platforma se otevře v okně aplikace. Přihlásíš se jako obvykle a aplikace si zapamatuje přihlášení (heslo neukládá, to zná jen platforma).</p>
+      <p class="small muted">Kde načítání nejde, označ zalistované kusy ručně: v záložce <b>Chybí zalistovat</b> klikni na ✕ u platformy (kliknutím na ✓ označení zrušíš), nebo v detailu kusu ve Skladu. Nespárované inzeráty z načtení napároješ tlačítkem <b>Napárovat</b> a aplikace si to pro příště zapamatuje.</p>
       <p class="small muted">„Načíst inzeráty“ projde v pozadí tvoje aktivní inzeráty na platformě a u kusů skladem je označí jako zalistované (podle SKU, jinak podle názvu, a velikosti). Nic na platformě nemění.</p>
       <div class="list">${plats.map(p => `<div class="li plat"><span class="sp"><b>${esc(p.name)}</b> <span class="muted small">${esc(p.url)}</span></span>
         <span class="pill ${p.session ? 'ok' : ''}">${p.session ? 'Přihlášení uloženo' : 'Nepřihlášeno'}</span><span class="pill ${READER[p.reader][0]}">${READER[p.reader][1]}</span>${p.api ? `<span class="pill ok" title="Klíč uložen ${when(p.api.at)}">API ${esc(p.api.hint || '')}</span>` : ''}
@@ -69,6 +72,13 @@ async function render(m, st, extra, alive) {
   const rerender = () => window.App.refresh();
   const after = async () => { window.App.updateBadge(); rerender(); };
   $$('[data-open]', m).forEach(b => b.onclick = () => sys('platformOpen', +b.dataset.open));
+  const byId = (id) => open.find(t => t.id === id);
+  $$('[data-find]', m).forEach(b => b.onclick = async () => { const t = byId(+b.dataset.find); b.disabled = true; toast('Hledám inzerát na ' + t.channel_name + '…');
+    try { const r = await sys('platformFind', t.channel_id, { ext_id: t.ext_id, name: t.name, size: t.size }); toast(r.found ? (r.del ? 'Inzerát je označený žlutě, tlačítko pro smazání červeně. Smaž ho a pak dej Hotovo.' : 'Inzerát je označený žlutě. Smaž ho a pak dej Hotovo.') : 'Inzerát jsem na stránce nenašel, najdi ho prosím ručně.', !r.found); }
+    catch (e) { toast(e.message || String(e), true); } finally { b.disabled = false; } });
+  $$('[data-prep]', m).forEach(b => b.onclick = async () => { const t = byId(+b.dataset.prep); b.disabled = true;
+    try { const r = await sys('platformPrepare', t.channel_id, { sku: t.sku, name: t.name }); toast(!r.form ? 'Nevím, kde se na téhle platformě zakládá inzerát (záložka SKU → návod). Otevřel jsem platformu.' : r.typed ? 'Formulář je otevřený a SKU napsané. Dokonči inzerát a pak dej Hotovo.' : 'Formulář jsem otevřel, SKU napiš prosím ručně.', !r.typed); }
+    catch (e) { toast(e.message || String(e), true); } finally { b.disabled = false; } });
   $$('[data-done]', m).forEach(b => b.onclick = async () => { await call('setListingTask', +b.dataset.done, 'done'); toast('Označeno jako hotové'); after(); });
   $$('[data-skip]', m).forEach(b => b.onclick = async () => { await call('setListingTask', +b.dataset.skip, 'skipped'); after(); });
   $$('[data-reopen]', m).forEach(b => b.onclick = async () => { await call('setListingTask', +b.dataset.reopen, 'open'); after(); });
@@ -82,6 +92,7 @@ async function render(m, st, extra, alive) {
   };
   $$('[data-sync]', m).forEach(b => b.onclick = () => runSync(+b.dataset.sync));
   const all = $('#syncall', m); if (all) all.onclick = async () => { for (const p of plats.filter(p => p.reader === 'ready' && p.session)) await runSync(p.id); };
+  $$('[data-pair]', m).forEach(b => b.onclick = () => { const [c, i] = b.dataset.pair.split(':').map(Number); const r = rep.get(c); pairDialog(c, r.channel_name, r.unmatched[i], rerender); });
   $$('[data-rep]', m).forEach(a => a.onclick = (e) => { e.preventDefault(); const id = +a.dataset.rep; st.openRep[id] = !st.openRep[id]; rerender(); });
   $$('[data-unmark]', m).forEach(b => b.onclick = async () => { const [c, i] = b.dataset.unmark.split(':').map(Number); await call('unmarkGone', c, [i]); rerender(); });
   $$('[data-unmarkall]', m).forEach(b => b.onclick = async () => { const c = +b.dataset.unmarkall; const r = rep.get(c); if (await confirmBox('Odznačit kusy?', `U ${r.gone.length} ks se zruší označení „zalistováno na ${r.channel_name}“. Kusy zůstanou skladem.`, { ok: 'Odznačit' })) { await call('unmarkGone', c, r.gone.map(g => g.id)); rerender(); } });
@@ -101,10 +112,11 @@ async function renderMissing(m, st, alive) {
   const d = await call('missingListings', { warehouse: st.wh || 'main', channel: st.plat || null }); if (!alive()) return;
   const q = (st.q || '').toLowerCase();
   const rows = d.rows.filter(r => !q || (r.name + ' ' + r.sku).toLowerCase().includes(q));
-  const cell = (r, c) => r.per[c.id] ? `<span class="pill ok" title="Zalistováno">✓</span>` : r.blocked.includes(c.id) ? `<span class="pill" title="SKU na platformě chybí (záložka SKU)">bez SKU</span>` : `<span class="pill bad" title="Chybí">✕</span>`;
+  const at = (r, c, on) => `data-tg="${r.product_id}|${esc(r.size)}|${c.id}|${on ? 1 : 0}"`;
+  const cell = (r, c) => r.per[c.id] ? `<button class="pill ok tg" ${at(r, c, 0)} title="Zalistováno ${r.per[c.id]} ks · kliknutím zrušíš označení">✓</button>` : r.blocked.includes(c.id) ? `<button class="pill tg" ${at(r, c, 1)} title="SKU na platformě chybí (záložka SKU) · kliknutím označíš jako zalistované">bez SKU</button>` : `<button class="pill bad tg" ${at(r, c, 1)} title="Chybí · kliknutím označíš 1 kus jako zalistovaný">✕</button>`;
   m.innerHTML = `${head(st, 0)}
     <div class="panel"><h2>Chybí zalistovat <small>${num(rows.length)} z ${num(d.total)} velikostí</small></h2>
-      <p class="small muted" style="margin-top:-6px">Kusy skladem ${st.wh === 'all' ? 've všech skladech' : 'v hlavním skladu'}, které nejsou zalistované aspoň na jedné platformě. Velikost se počítá jako zalistovaná, když je na platformě aspoň jeden její kus. Označení se doplní samo po „Načíst inzeráty“ v záložce Platformy.</p>
+      <p class="small muted" style="margin-top:-6px">Kusy skladem ${st.wh === 'all' ? 've všech skladech' : 'v hlavním skladu'}, které nejsou zalistované aspoň na jedné platformě. Velikost se počítá jako zalistovaná, když je na platformě aspoň jeden její kus. Označení se doplní samo po „Načíst inzeráty“ v záložce Platformy, nebo ho nastav ručně kliknutím na ✕ / ✓.</p>
       <div class="row" style="margin:10px 0;flex-wrap:wrap;gap:8px">
         <div class="tabs2" style="margin:0"><button data-plat="" class="${!st.plat ? 'on' : ''}">Všechny platformy</button>${d.platforms.map(p => `<button data-plat="${p.id}" class="${+st.plat === p.id ? 'on' : ''}">${esc(p.name)} (${num(p.missing)})</button>`).join('')}</div>
         <select id="wh" style="width:auto"><option value="main" ${st.wh !== 'all' ? 'selected' : ''}>Hlavní sklad</option><option value="all" ${st.wh === 'all' ? 'selected' : ''}>Všechny sklady</option></select>
@@ -116,6 +128,8 @@ async function renderMissing(m, st, alive) {
     </div>`;
   bindTabs(m, st);
   $$('[data-plat]', m).forEach(b => b.onclick = () => { st.plat = b.dataset.plat ? +b.dataset.plat : null; window.App.refresh(); });
+  $$('[data-tg]', m).forEach(b => b.onclick = async () => { const [pid, size, ch, on] = b.dataset.tg.split('|');
+    await call('toggleGroupListing', { product_id: +pid, size, channel_id: +ch, on: on === '1', warehouse: st.wh === 'all' ? 'all' : 'main' }); window.App.updateBadge(); window.App.refresh(); });
   $('#wh', m).onchange = (e) => { st.wh = e.target.value; window.App.refresh(); };
   const qi = $('#q', m); qi.oninput = () => { st.q = qi.value; clearTimeout(st.qt); st.qt = setTimeout(() => { window.App.refresh(); setTimeout(() => { const n = $('#q', m); if (n) { n.focus(); n.setSelectionRange(n.value.length, n.value.length); } }, 30); }, 250); };
 }
@@ -125,6 +139,7 @@ function apiDialog(p, done) {
   modal(`<h2>API · ${esc(p.name)}</h2>
     <p class="small muted">Když platforma dává API klíč (např. v menu „API Access“ nebo v nastavení prodejce), vlož ho sem. Aplikace ho uloží zašifrovaně ve Windows, nikde jinde, a už ho nikdy neukáže. Klíč nikomu neposílej, ani mně do chatu.</p>
     ${p.api ? `<p>Uložený klíč končí na <b>${esc(p.api.hint || '')}</b>${p.api.base ? `, adresa ${esc(p.api.base)}` : ''}.</p>` : ''}
+    <label>E-mail účtu <span class="muted small">(některé platformy ho k API chtějí, např. SneakerAsk)</span><input type="email" name="email" value="${esc(p.api?.email || '')}"></label>
     <label>API klíč<input type="password" name="key" autocomplete="off" placeholder="${p.api ? 'Nový klíč (přepíše uložený)' : 'Vlož klíč'}"></label>
     <label>Adresa API <span class="muted small">(nepovinné, pokud ji platforma uvádí)</span><input type="text" name="base" value="${esc(p.api?.base || '')}" placeholder="https://…"></label>
     <p class="small muted">Jak platforma API používá, se liší. Pošli mi odkaz na její dokumentaci API (nebo stavbu stránky „API Access“) a napojím čtení inzerátů a prodejů přes klíč.</p>
@@ -132,10 +147,31 @@ function apiDialog(p, done) {
     $('[data-no]', root).onclick = close;
     const del = $('[data-del]', root); if (del) del.onclick = async () => { await sys('platformApiRemove', p.id); toast('Klíč odebrán'); close(); done(); };
     $('[data-save]', root).onclick = async () => {
-      const key = $('[name=key]', root).value.trim(), base = $('[name=base]', root).value.trim();
+      const key = $('[name=key]', root).value.trim(), base = $('[name=base]', root).value.trim(), email = $('[name=email]', root).value.trim();
       if (!key && !p.api) return toast('Vlož API klíč.', true);
-      try { await sys('platformApiSave', p.id, { key: key || null, base }); toast('API klíč uložen'); close(); done(); } catch (e) { toast(e.message || String(e), true); }
+      try { await sys('platformApiSave', p.id, { key: key || null, base, email }); toast('API klíč uložen'); close(); done(); } catch (e) { toast(e.message || String(e), true); }
     };
+  });
+}
+
+// pairing a listing from the platform with a piece in stock by hand
+function pairDialog(channelId, channelName, u, done) {
+  modal(`<h2>Napárovat · ${esc(channelName)}</h2>
+    <p>Na platformě: <b>${esc(u.name)}</b> <span class="muted">vel. ${esc(u.size)}${u.sku ? ' · ' + esc(u.sku) : ''}${u.price ? ' · ' + esc(u.price) : ''}</span></p>
+    <input type="search" name="q" placeholder="Hledat ve skladu (název nebo SKU)">
+    <div class="list pairlist" style="max-height:44vh;overflow:auto;margin:8px 0"></div>
+    <label class="chk"><input type="checkbox" name="remember" checked> Pamatovat si, že tenhle inzerát je tento produkt (při dalším načtení se spáruje sám)</label>
+    <div class="foot"><button class="btn" data-no>Zrušit</button><button class="btn primary" data-save disabled>Napárovat</button></div>`, (root, close) => {
+    let pick = null; const listEl = $('.pairlist', root); const save = $('[data-save]', root);
+    const load = async (q) => {
+      const rows = await call('pairCandidates', { name: u.name, size: u.size, sku: u.sku, q });
+      listEl.innerHTML = rows.map(r => `<label class="li pairrow"><input type="radio" name="it" value="${r.id}"><span class="sp"><b>${esc(r.name)}</b> <span class="muted small">vel. ${esc(r.size)} · ${esc(r.sku || '')} · ${esc(r.warehouse || '')}${r.status === 'vystaveno' ? ' · vystaveno' : ''}</span></span></label>`).join('') || '<p class="muted small">Nic skladem neodpovídá.</p>';
+      $$('input[name=it]', listEl).forEach(x => x.onchange = () => { pick = +x.value; save.disabled = false; });
+    };
+    load('');
+    let tm = null; $('[name=q]', root).oninput = (e) => { clearTimeout(tm); tm = setTimeout(() => load(e.target.value), 200); };
+    $('[data-no]', root).onclick = close;
+    save.onclick = async () => { try { await call('pairListing', channelId, { row: u, item_id: pick, remember: $('[name=remember]', root).checked }); toast('Napárováno'); close(); done(); } catch (e) { toast(e.message, true); } };
   });
 }
 
