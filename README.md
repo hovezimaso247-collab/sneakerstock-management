@@ -2,7 +2,7 @@
 
 Desktopová aplikace pro Windows na sklad, nákupy, prodeje a vratky sneakers a streetwearu.
 
-**Verze 2.7** obsahuje:
+**Verze 2.8** obsahuje:
 - **Sklady:** hlavní, vlastní a externí, s provizí nebo pevnou částkou pro vlastníka, archivací a historií přesunů. Příjem zboží: kontrolované kusy se odklikávají a hned přesouvají do hlavního skladu.
 - **Sklad zboží:** filtry, hledání a hromadné akce (sklad, stav zboží, zalistování, status, umístění, cena, smazání). U každého kusu jde označit, na kterých platformách je zalistovaný, a aplikace ukáže, kde ještě chybí. Automaticky dohledané obrázky se ukládají jen s bílým pozadím a obrázky s tmavým pozadím jde najít a odebrat. Obrázky bot se samy otočí špičkou doprava. Stav zboží jde kombinovat (Krabice bez víka, B-grade, Oranžová krabice, Refurbished). Produkty mají fotky, které aplikace umí sama dohledat podle SKU na StockX (i ze 360° obrázku) a jako záloha na GOAT.
 - **Nákupy:** nákup rovnou vytvoří kusy ve vybraném skladu a můžeš k němu přiložit doklad a sledovací číslo zásilky.
@@ -14,8 +14,8 @@ Desktopová aplikace pro Windows na sklad, nákupy, prodeje a vratky sneakers a 
 - **Vratky do skladu:** jedním kliknutím u vratky nebo hromadně; vratky z importu dostanou nový kus podle prodeje. Vratka se může vracet k dřívějším stavům (kus pak zase čeká na vratku).
 - **Dopravní štítky:** štítky Zásilkovny přes její API (výdejní místo i na adresu, dobírka), PDF k tisku, sledovací číslo se zapíše k prodeji, zrušení zásilky. DPD čeká na přístup k API.
 - **Objednávky:** soukromé objednávky mimo podnikání (stav, doručení do, sledovací číslo).
-- **Investice:** ETF a krypto z nákupů a prodejů, ceny a historie z Yahoo Finance, hodnota a vloženo v čase v Kč.
-- **Cíle:** krátkodobé a dlouhodobé cíle s cílovou částkou, našetřeno, kolik měsíčně chybí, historie vkladů.
+- **Investice:** ETF a krypto z nákupů a prodejů, ceny a historie z Yahoo Finance, hodnota a vloženo v čase v Kč. Detail investice s grafem ceny (1D až MAX), vstupní cenou, nákupy v grafu a pozicí; napojení na Trading 212 (pozice, průměrná a aktuální cena).
+- **Cíle:** krátkodobé a dlouhodobé cíle s cílovou částkou v Kč nebo €, našetřeno, kolik měsíčně chybí, historie vkladů.
 - **SKU:** pro každou platformu seznam SKU, která platforma nemá v katalogu (aplikace je sama vyzkouší ve formuláři nového inzerátu, i když se otevírá tlačítkem v okénku), s označením „Požádáno“ a kopírováním seznamu pro obchod.
 - **Statistiky:** tržby, zisk, marže, ROI (i po nákladech), počet kusů, průměrná cena a zisk, doba prodeje, vratky a náklady se srovnáním s předchozím obdobím; graf tržeb a zisku; rozpad podle platforem, značek, modelů, velikostí, stavu, skladů a toho, kam šly peníze; stáří skladu a nejdéle ležící kusy.
 - **Kalendář:** připomínky s časem, barvou a poznámkou, upozornění ve Windows (i týden a den předem), kopírování na stejný den v dalších měsících, nevyřízené připomínky v Přehledu.

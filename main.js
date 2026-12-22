@@ -543,9 +543,45 @@ async function invRefresh() {
   for (const a of assets.filter(x => x.symbol)) { try { svc.storePrices(db, a.id, INV.parseChart(await yget(INV.chartUrl(a.symbol)))); ok++; } catch (e) { errors.push(`${a.name} (${a.symbol}): ${e.message}`); } }
   const curs = [...new Set(db.all('SELECT currency FROM inv_assets').map(r => r.currency).filter(c => c && c !== 'CZK'))];
   for (const c of curs) { try { svc.storeFx(db, c, INV.parseChart(await yget(INV.chartUrl(INV.fxSymbol(c))))); } catch (e) { errors.push(`kurz ${c}/CZK: ${e.message}`); } }
+  if (t212Auth()) { try { const t = await t212Sync(); ok += t.updated; } catch (e) { errors.push(e.message); } }
   svc.setSettings(db, { invRefreshedAt: new Date().toISOString() });
   return { ok, errors };
 }
+// one asset's price for a chart range: intraday from Yahoo for short ranges, the stored weekly history otherwise
+const RANGES = { '1D': ['1d', '5m'], '1T': ['5d', '30m'], '1M': ['1mo', '1d'], '3M': ['3mo', '1d'], '1R': ['1y', '1d'], 'MAX': ['max', '1wk'] };
+async function invChart(id, range) {
+  const a = db.get('SELECT * FROM inv_assets WHERE id = ?', id); if (!a) throw new Error('Investice neexistuje.');
+  const [r, iv] = RANGES[range] || RANGES['3M'];
+  if (a.symbol) { try { const j = await yget(INV.chartUrl(a.symbol, r, iv)); const res = j.chart.result[0]; const close = res.indicators.quote[0].close;
+    return { live: true, currency: res.meta.currency || a.currency, points: res.timestamp.map((t, i) => ({ t: t * 1000, value: close[i] })).filter(p => p.value != null) }; } catch (_) { /* offline → stored history */ } }
+  const days = { '1D': 1, '1T': 7, '1M': 31, '3M': 92, '1R': 366, 'MAX': 1e5 }[range] || 92; const from = new Date(Date.now() - days * 864e5).toISOString().slice(0, 10);
+  return { live: false, currency: a.currency, points: db.all('SELECT date, close FROM inv_prices WHERE asset_id = ? AND date >= ? ORDER BY date', id, from).map(p => ({ t: Date.parse(p.date + 'T12:00:00Z'), value: p.close })) };
+}
+// ---- Trading 212 (Invest / Stocks ISA): open positions with the broker's average and current price ----
+const T212 = 'https://live.trading212.com/api/v0';
+function t212Auth() { const c = svc.getSettings(db).t212 || {}; if (!c.keyEnc) return null; try { return 'Basic ' + Buffer.from(safeStorage.decryptString(Buffer.from(c.keyEnc, 'base64')) + ':' + safeStorage.decryptString(Buffer.from(c.secretEnc, 'base64'))).toString('base64'); } catch (_) { return null; } }
+function t212Save({ key, secret, remove }) {
+  if (remove) { svc.setSettings(db, { t212: {} }); return { connected: false }; }
+  key = String(key || '').trim(); secret = String(secret || '').trim(); if (!key || !secret) throw new Error('Vyplň API klíč i API secret z Trading 212.');
+  if (!safeStorage.isEncryptionAvailable()) throw new Error('Windows teď neumí klíč bezpečně uložit.');
+  svc.setSettings(db, { t212: { keyEnc: safeStorage.encryptString(key).toString('base64'), secretEnc: safeStorage.encryptString(secret).toString('base64'), hint: '…' + key.slice(-4), at: new Date().toISOString() } });
+  return { connected: true };
+}
+async function t212Sync() {
+  const auth = t212Auth(); if (!auth) throw new Error('Nejdřív propoj Trading 212 (API klíč a secret).');
+  const r = await net.fetch(T212 + '/equity/positions', { headers: { Authorization: auth, Accept: 'application/json' } });
+  if (r.status === 401) throw new Error('Trading 212 odmítl API klíč. Zkontroluj klíč a secret.');
+  if (r.status === 403) throw new Error('API klíč Trading 212 nemá oprávnění na portfolio (při vytváření klíče zaškrtni Portfolio).');
+  if (r.status === 429) throw new Error('Trading 212: moc požadavků, zkus to za chvíli.');
+  if (!r.ok) throw new Error(`Trading 212 odpověděl chybou ${r.status}.`);
+  const list = await r.json();
+  const positions = (Array.isArray(list) ? list : []).map(p => ({ ticker: p.instrument && p.instrument.ticker, name: (p.instrument && p.instrument.name) || (p.instrument && p.instrument.ticker), isin: p.instrument && p.instrument.isin, currency: p.instrument && p.instrument.currency,
+    qty: p.quantity, avg: p.averagePricePaid, price: p.currentPrice, value: p.walletImpact && p.walletImpact.currentValue, cost: p.walletImpact && p.walletImpact.totalCost, wallet: p.walletImpact && p.walletImpact.currency, createdAt: p.createdAt })).filter(p => p.ticker);
+  const fxFor = (cur, date) => svc.cachedRate(db, cur, date) || (db.get('SELECT rate FROM fx_rates WHERE currency = ? ORDER BY date DESC LIMIT 1', cur) || {}).rate || null;
+  const res = svc.storeT212(db, positions, { fxFor }); svc.setSettings(db, { t212Sync: new Date().toISOString() });
+  return { ...res, count: positions.length };
+}
+const t212Status = () => { const c = svc.getSettings(db).t212 || {}; return { connected: !!c.keyEnc, hint: c.hint || '', lastSync: svc.getSettings(db).t212Sync || null }; };
 async function invSearch(q) { return INV.parseSearch(await yget(INV.searchUrl(q))); }
 async function invLookup(symbol) { const p = INV.parseChart(await yget(INV.chartUrl(symbol, '5d', '1d'))); return { currency: p.currency, price: p.price, name: p.name }; }
 
@@ -831,7 +867,7 @@ function registerIpc() {
     try {
       let r = svc[method](db, ...args);
       // encrypted keys never leave the main process
-      if (r && typeof r === 'object' && (method === 'getSettings' || method === 'setSettings')) { r = { ...r }; delete r.platformApi; delete r.labels; if (r.cloudflare) { r.cloudflare = { ...r.cloudflare }; delete r.cloudflare.tokenEnc; } }
+      if (r && typeof r === 'object' && (method === 'getSettings' || method === 'setSettings')) { r = { ...r }; delete r.platformApi; delete r.labels; delete r.t212; if (r.cloudflare) { r.cloudflare = { ...r.cloudflare }; delete r.cloudflare.tokenEnc; } }
       for (const n of svc.drainNotices()) notify(n.title, n.body, n.nav);
       return r;
     } catch (e) {
@@ -869,6 +905,10 @@ function registerIpc() {
     const docs = { ...(svc.getSettings(db).platformDocs || {}), [p.id]: url }; svc.setSettings(db, { platformDocs: docs }); openPlatform(p.id, url); return true; });
   ipcMain.handle('sys:invRefresh', () => invRefresh());
   ipcMain.handle('sys:invSearch', (_, q) => invSearch(String(q || '')));
+  ipcMain.handle('sys:invChart', (_, id, range) => invChart(Number(id), String(range || '3M')));
+  ipcMain.handle('sys:t212Status', () => t212Status());
+  ipcMain.handle('sys:t212Save', (_, o) => t212Save(o || {}));
+  ipcMain.handle('sys:t212Sync', () => t212Sync());
   ipcMain.handle('sys:invLookup', (_, sym) => invLookup(String(sym || '')));
   ipcMain.handle('sys:labelsConf', () => labelsConf());
   ipcMain.handle('sys:labelsSave', (_, o) => labelsSave(o || {}));

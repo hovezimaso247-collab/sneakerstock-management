@@ -37,7 +37,7 @@ function assetDialog(a, done) {
   });
 }
 function txDialog(assets, t, done) {
-  const isNew = !t; t = t || { date: C.isoDay(), type: 'buy', asset_id: assets[0] && assets[0].id };
+  const isNew = !t || t.__new; t = t || { date: C.isoDay(), type: 'buy', asset_id: assets[0] && assets[0].id };
   modal(`<h2>${isNew ? 'Nový nákup / prodej' : 'Upravit'}</h2>
     <div class="form three">
       <label class="f">Investice<select name="asset_id">${assets.map(a => `<option value="${a.id}" ${a.id === t.asset_id ? 'selected' : ''} data-cur="${esc(a.currency)}">${esc(a.name)}</option>`).join('')}</select></label>
@@ -64,6 +64,73 @@ function txDialog(assets, t, done) {
   });
 }
 
+// one investment like in the broker's app: price over a range, my entry price, my position and trades
+const RANGES = ['1D', '1T', '1M', '3M', '1R', 'MAX'];
+const RLAB = { '1D': 'poslední den', '1T': 'poslední týden', '1M': 'poslední měsíc', '3M': 'poslední 3 měsíce', '1R': 'poslední rok', 'MAX': 'celou dobu' };
+const money = (v, cur, d = 2) => v == null ? '–' : v.toLocaleString('cs-CZ', { minimumFractionDigits: d, maximumFractionDigits: d }) + ' ' + (cur === 'EUR' ? '€' : cur === 'USD' ? '$' : cur === 'CZK' ? 'Kč' : cur || '');
+async function detailDialog(id, assets, done) {
+  let D = await call('assetDetail', id); let range = '3M';
+  modal(`<div data-body></div>`, (root, close) => {
+    const draw = async () => {
+      const a = D.asset, cur = a.currency;
+      const t212 = a.t212_at ? { qty: a.t212_qty, avg: a.t212_avg, value: a.t212_value, cost: a.t212_cost, wallet: a.t212_wallet } : null;
+      const qty = t212 ? t212.qty : a.qty, avg = t212 ? t212.avg : a.avg, price = a.price;
+      const value = price != null ? qty * price : null, ret = avg != null && price != null ? (price - avg) * qty : null, retPct = avg ? (price - avg) / avg * 100 : null;
+      $('[data-body]', root).innerHTML = `
+        <div class="row" style="gap:12px;align-items:center"><span class="pill ${a.kind === 'crypto' ? 'warn' : ''}">${KIND[a.kind]}</span><div class="sp"><div class="muted small">${esc(a.symbol || a.t212_ticker || '')}${a.t212_ticker ? ' · Trading 212' : ''}</div><h2 style="margin:0">${esc(a.name)}</h2></div>
+          <button class="btn sm" data-edit>Upravit</button><button class="btn sm primary" data-tx>${ic('plus')}Nákup / prodej</button></div>
+        <div style="margin:10px 0 2px"><b style="font-size:34px">${money(price, cur)}</b>${a.t212_at ? ' <span class="muted small">cena z Trading 212</span>' : a.manual_price != null ? ' <span class="muted small">ruční cena</span>' : ''}</div>
+        <div data-chg class="small" style="min-height:18px"></div>
+        <div id="pc" style="margin-top:8px"></div>
+        <div class="tabs2" style="margin:8px 0 14px">${RANGES.map(r => `<button data-r="${r}" class="${r === range ? 'on' : ''}">${r}</button>`).join('')}</div>
+        <div class="cols" style="grid-template-columns:1fr 1fr;margin-top:0">
+          <div class="panel"><h2>Tvoje pozice</h2><div class="list">
+            <div class="li"><span class="sp muted">Hodnota</span><b>${money(value, cur)}</b>${a.fx && value != null && cur !== 'CZK' ? `<span class="muted small" style="margin-left:8px">${czk(value * a.fx)}</span>` : ''}</div>
+            <div class="li"><span class="sp muted">Návratnost</span><b class="${cls(ret)}">${ret == null ? '–' : (ret > 0 ? '+' : '') + money(ret, cur)} (${pct(retPct)})</b></div>
+            <div class="li"><span class="sp muted">Množství</span><b>${q(qty)}</b></div>
+            <div class="li"><span class="sp muted">Průměrná cena</span><b>${money(avg, cur)}</b></div>
+            ${t212 && t212.value != null ? `<div class="li"><span class="sp muted">V Trading 212 (${esc(t212.wallet || '')})</span><b>${money(t212.value, t212.wallet)}</b><span class="small ${cls(t212.value - t212.cost)}" style="margin-left:8px">${money(t212.value - t212.cost, t212.wallet)}</span></div>` : ''}
+            ${a.realized ? `<div class="li"><span class="sp muted">Realizovaný zisk/ztráta</span><b class="${cls(a.realized)}">${sczk(a.realized)}</b></div>` : ''}
+          </div>${t212 && Math.abs(t212.qty - a.qty) > 1e-8 ? `<p class="small muted">Podle zapsaných nákupů máš ${q(a.qty)}, Trading 212 ukazuje ${q(t212.qty)}. Pozice se bere z Trading 212.</p>` : ''}</div>
+          <div class="panel"><h2>Historie</h2>${D.txs.length ? `<div class="list">${D.txs.map(t => `<div class="li click" data-t="${t.id}"><span class="pill ${t.type === 'sell' ? 'warn' : 'ok'}">${t.type === 'sell' ? 'Prodáno' : 'Koupeno'}</span><span class="sp">${C.fmtDate(t.date)}<br><span class="muted small">${q(t.qty)} × ${money(t.price, cur, t.price < 10 ? 4 : 2)}</span></span><b>${t.type === 'sell' ? '+' : '−'}${money(t.qty * t.price + (t.type === 'sell' ? -t.fees : t.fees), cur)}</b></div>`).join('')}</div>` : '<p class="muted small">Zatím žádné nákupy.</p>'}</div>
+        </div>
+        <div class="foot"><span class="sp"></span><button class="btn" data-close>Zavřít</button></div>`;
+      $('[data-close]', root).onclick = () => { close(); done(); };
+      $('[data-edit]', root).onclick = () => { close(); assetDialog(assets.find(x => x.id === id), done); };
+      $('[data-tx]', root).onclick = () => { close(); txDialog(assets, { date: C.isoDay(), type: 'buy', asset_id: id, __new: true }, done); };
+      $$('[data-t]', root).forEach(x => x.onclick = () => { close(); txDialog(assets, D.txs.find(t => t.id === +x.dataset.t), done); });
+      $$('[data-r]', root).forEach(b => b.onclick = () => { range = b.dataset.r; $$('[data-r]', root).forEach(x => x.classList.toggle('on', x === b)); chart(); });
+      const chart = async () => {
+        const host = $('#pc', root); host.innerHTML = '<div class="muted" style="padding:60px 0;text-align:center">Načítám…</div>';
+        let c; try { c = await sys('invChart', id, range); } catch (e) { host.innerHTML = `<p class="down small">${esc(e.message || String(e))}</p>`; return; }
+        const pts = c.points.map(p => { const d = new Date(p.t); return { t: p.t, value: p.value, label: range === '1D' || range === '1T' ? d.toLocaleString('cs-CZ', { day: 'numeric', month: 'numeric', hour: '2-digit', minute: '2-digit' }) : d.toLocaleDateString('cs-CZ'), axis: range === '1D' ? d.toLocaleTimeString('cs-CZ', { hour: '2-digit', minute: '2-digit' }) : d.toLocaleDateString('cs-CZ', { day: 'numeric', month: 'numeric', ...(range === 'MAX' || range === '1R' ? { year: '2-digit' } : {}) }) }; });
+        if (pts.length > 1) { const first = pts[0].value, last = price != null ? price : pts[pts.length - 1].value, ch = last - first;
+          $('[data-chg]', root).innerHTML = `<span class="${cls(ch)}">${ch >= 0 ? '↗' : '↘'} ${money(Math.abs(ch), cur)} (${(Math.abs(ch) / first * 100).toFixed(2).replace('.', ',')} %) ${RLAB[range]}</span>${c.live ? '' : ' <span class="muted">· uložená historie</span>'}`; }
+        window.Charts.price(host, pts, { height: 300, fmt: (v) => v.toLocaleString('cs-CZ', { maximumFractionDigits: v < 10 ? 4 : 2, minimumFractionDigits: 2 }),
+          refs: [avg != null && qty > 0 ? { value: avg, color: '#6b6690', dash: true, text: (avg).toLocaleString('cs-CZ', { maximumFractionDigits: 2, minimumFractionDigits: 2 }) } : null, price != null ? { value: price, color: 'var(--blue)' } : null].filter(Boolean),
+          marks: D.txs.map(t => ({ t: Date.parse(t.date + 'T12:00:00Z'), kind: t.type, value: t.price, tip: `${t.type === 'sell' ? 'Prodej' : 'Nákup'} ${C.fmtDate(t.date)}<br>${q(t.qty)} × ${money(t.price, cur)}` })) });
+      };
+      chart();
+    };
+    draw();
+  }, { wide: true });
+}
+function t212Dialog(done) {
+  modal(`<div data-b><p class="muted">Načítám…</p></div>`, async (root, close) => {
+    const S = await sys('t212Status');
+    $('[data-b]', root).innerHTML = `<h2>Trading 212</h2>
+      <p class="small">Aplikace načte tvoje otevřené pozice z Trading 212: množství, průměrnou nákupní cenu a aktuální cenu tak, jak je ukazuje Trading 212. Investice, které tu ještě nemáš, se založí samy.</p>
+      <p class="small muted">API klíč vytvoříš v aplikaci Trading 212: Nastavení → API (Beta) → Vygenerovat klíč. Stačí oprávnění na čtení portfolia a účtu, obchodování nepovoluj. Klíč i secret se uloží zašifrovaně ve Windows. Nikomu je neposílej. Trading 212 dává API jen pro účty Invest a Stocks ISA, krypto se přes něj nenačte (u krypta zůstávají ceny z Yahoo Finance nebo ruční cena).</p>
+      ${S.connected ? `<p><span class="pill ok">Propojeno ${esc(S.hint)}</span>${S.lastSync ? ` <span class="muted small">naposledy ${C.fmtDateTime(S.lastSync)}</span>` : ''}</p>` : ''}
+      <div class="form"><label class="f">API klíč<input type="password" name="key" autocomplete="off" placeholder="${S.connected ? 'nový klíč (přepíše uložený)' : ''}"></label><label class="f">API secret<input type="password" name="secret" autocomplete="off"></label></div>
+      <div class="foot">${S.connected ? '<button class="btn danger ghost" data-rm>Odpojit</button>' : ''}<span class="sp"></span><button class="btn" data-close>Zavřít</button>${S.connected ? `<button class="btn" data-sync>${ic('sync')}Načíst pozice</button>` : ''}<button class="btn primary" data-save>Uložit a načíst</button></div>`;
+    $('[data-close]', root).onclick = close;
+    const rm = $('[data-rm]', root); if (rm) rm.onclick = async () => { await sys('t212Save', { remove: true }); toast('Odpojeno'); close(); done(); };
+    const sync = async () => { try { const r = await sys('t212Sync'); toast(`Trading 212: ${r.count} pozic${r.created ? `, nově založeno ${r.created}` : ''}`); close(); done(); } catch (e) { toast(e.message || String(e), true); } };
+    const sb = $('[data-sync]', root); if (sb) sb.onclick = sync;
+    $('[data-save]', root).onclick = async () => { const d = formData(root); if (!d.key && S.connected) return sync(); try { await sys('t212Save', d); await sync(); } catch (e) { toast(e.message || String(e), true); } };
+  });
+}
 async function render(m, st, extra, alive) {
   st.view = st.view || 'all';
   const D = await api.call('investments'); if (!alive()) return;
@@ -71,7 +138,7 @@ async function render(m, st, extra, alive) {
   const hist = D.history; const key = st.view === 'all' ? ['value', 'invested'] : [st.view, st.view + 'In'];
   m.innerHTML = `
     <div class="top"><div><h1>Investice</h1><p>ETF a krypto: kolik jsi vložil, kolik to má hodnotu a jak se to vyvíjí. Ceny a historie z Yahoo Finance, vše v Kč.</p></div><span class="sp"></span>
-      <button class="btn" id="refresh">${ic('sync')}Aktualizovat ceny</button><button class="btn" id="newasset">${ic('plus')}Investice</button><button class="btn primary" id="newtx" ${assets.length ? '' : 'disabled'}>${ic('plus')}Nákup / prodej</button></div>
+      <button class="btn" id="t212">Trading 212</button><button class="btn" id="refresh">${ic('sync')}Aktualizovat ceny</button><button class="btn" id="newasset">${ic('plus')}Investice</button><button class="btn primary" id="newtx" ${assets.length ? '' : 'disabled'}>${ic('plus')}Nákup / prodej</button></div>
     <div class="kpis">
       <div class="kpi lead"><span>Hodnota portfolia</span><b>${czk(T.value)}</b><em>vloženo ${czk(T.cost)}</em></div>
       <div class="kpi"><span>Zisk / ztráta</span><b class="${cls(T.gain)}">${sczk(T.gain)}</b><em class="${cls(T.gainPct)}">${pct(T.gainPct)}${T.realized ? ` · z prodejů ${sczk(T.realized)}` : ''}</em></div>
@@ -84,7 +151,7 @@ async function render(m, st, extra, alive) {
       <div class="legend"><i class="lg a"></i>hodnota <i class="lg" style="background:var(--muted)"></i>vloženo</div><div id="ch-hist"></div></div>
     <div class="cols" style="grid-template-columns:minmax(0,3fr) minmax(260px,1fr)">
       <div class="tablewrap"><table class="t"><thead><tr><th>Investice</th><th class="n">Množství</th><th class="n">Prům. nákup</th><th class="n">Cena</th><th class="n">Hodnota</th><th class="n">Vloženo</th><th class="n">Zisk</th></tr></thead><tbody>
-        ${assets.map(a => `<tr class="click" data-asset="${a.id}"><td><span class="pill">${KIND[a.kind]}</span> <b>${esc(a.name)}</b><br><span class="muted small">${esc(a.symbol || 'bez symbolu')}${a.manual_price != null ? ' · ruční cena' : a.price_at ? ' · cena ' + C.fmtDateTime(a.price_at) : ''}</span></td>
+        ${assets.map(a => `<tr class="click" data-asset="${a.id}"><td><span class="pill">${KIND[a.kind]}</span> <b>${esc(a.name)}</b><br><span class="muted small">${esc(a.symbol || a.t212_ticker || 'bez symbolu')}${a.t212_at ? ' · Trading 212' : ''}${a.manual_price != null ? ' · ruční cena' : a.price_at ? ' · cena ' + C.fmtDateTime(a.price_at) : ''}</span></td>
           <td class="n">${q(a.qty)}</td><td class="n">${a.avg != null ? q(a.avg, 4) + ' ' + esc(a.currency) : '–'}</td><td class="n">${a.price != null ? q(a.price, 4) + ' ' + esc(a.currency) : '<span class="muted">chybí</span>'}</td>
           <td class="n"><b>${czk(a.value)}</b></td><td class="n">${czk(a.costCzk)}</td><td class="n ${cls(a.gain)}">${sczk(a.gain)}<br><span class="small">${pct(a.gainPct)}</span></td></tr>`).join('')}
       </tbody></table></div>
@@ -105,7 +172,8 @@ async function render(m, st, extra, alive) {
   $('#newasset', m).onclick = () => assetDialog(null, rerender);
   $('#newtx', m).onclick = () => txDialog(assets, null, rerender);
   $$('[data-view]', m).forEach(b => b.onclick = () => { st.view = b.dataset.view; rerender(); });
-  $$('[data-asset]', m).forEach(tr => tr.onclick = () => assetDialog(assets.find(a => a.id === +tr.dataset.asset), rerender));
+  $$('[data-asset]', m).forEach(tr => tr.onclick = () => detailDialog(+tr.dataset.asset, assets, rerender));
+  $('#t212', m).onclick = () => t212Dialog(rerender);
   $$('[data-tx]', m).forEach(tr => tr.onclick = () => txDialog(assets, D.txs.find(t => t.id === +tr.dataset.tx), rerender));
   // prices once a day by themselves
   if (assets.some(a => a.symbol) && !st.autoDone) { st.autoDone = true; const last = assets.map(a => a.price_at).filter(Boolean).sort().pop(); if (!last || Date.now() - Date.parse(last) > 12 * 3600e3) sys('invRefresh').then(rerender).catch(() => {}); }

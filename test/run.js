@@ -657,7 +657,19 @@ const throwsMsg = (fn, re) => assert.throws(fn, (e) => re.test(e.message));
     assert.equal(G.long.count, 1); assert.equal(G.short.count, 0);
     S.addToGoal(dp, g1, { amount: '75000' }); assert.ok(S.listGoals(dp).rows[0].done_at); assert.equal(S.listGoals(dp).long.count, 0); // reached → done
     S.saveGoal(dp, { id: g1, name: 'Rezerva', target: '150000', saved: '100000', horizon: 'long' }); assert.equal(S.listGoals(dp).rows[0].moves.length, 2);
-    ok('objednávky, investice (ETF, krypto, historie v Kč), štítky Zásilkovny a cíle');
+    const ge = S.saveGoal(dp, { name: 'Auto', target: '10000', saved: '2500', currency: 'EUR', horizon: 'short' });
+    dp.run("INSERT OR REPLACE INTO fx_rates (currency, date, rate) VALUES ('EUR', '2026-12-21', 25)");
+    G = S.listGoals(dp); assert.equal(G.rows.find(x => x.id === ge).currency, 'EUR'); assert.equal(G.short.currency, 'EUR'); assert.equal(G.short.target, 1000000);
+    S.saveGoal(dp, { name: 'Kolo', target: '20000', horizon: 'short' }); G = S.listGoals(dp); assert.equal(G.short.currency, 'CZK'); assert.equal(G.short.target, 25000000 + 2000000); assert.ok(G.short.mixed);
+    // Trading 212 positions → assets (existing by name, new ones created with an opening purchase), broker's price kept over Yahoo
+    const t = S.storeT212(dp, [{ ticker: 'VWCEd_EQ', name: 'Vanguard FTSE All-World', currency: 'EUR', qty: 15.5, avg: 118.2, price: 141.3, value: 2190.15, cost: 1832.1, wallet: 'EUR', createdAt: '2025-03-03T10:00:00Z' },
+      { ticker: 'CSPXl_EQ', name: 'iShares Core S&P 500', currency: 'USD', qty: 2, avg: 600, price: 650, value: 1250, cost: 1150, wallet: 'EUR', createdAt: '2026-02-01T10:00:00Z' }], { fxFor: () => 22 });
+    assert.deepEqual(t, { updated: 2, created: 1, opened: 1 });
+    const vw = dp.get("SELECT * FROM inv_assets WHERE t212_ticker = 'VWCEd_EQ'"); assert.equal(vw.id, etf); assert.equal(vw.price, 141.3);
+    S.storePrices(dp, etf, INV.parseChart(yahoo([['2026-12-14', 139]], 'EUR', 139))); assert.equal(dp.get('SELECT price FROM inv_assets WHERE id = ?', etf).price, 141.3);
+    const cs = dp.get("SELECT * FROM inv_assets WHERE t212_ticker = 'CSPXl_EQ'"); const ctx = dp.get('SELECT * FROM inv_tx WHERE asset_id = ?', cs.id); assert.equal(ctx.qty, 2); assert.equal(ctx.price, 600); assert.equal(ctx.fx_rate, 22); assert.equal(ctx.date, '2026-02-01');
+    const det = S.assetDetail(dp, etf); assert.equal(det.txs.length, 3); assert.ok(det.prices.length >= 3);
+    ok('objednávky, investice (ETF, krypto, historie v Kč, Trading 212), štítky Zásilkovny a cíle (Kč i €)');
   })();
   // ---- 2.6.1: return to stock ----
   {

@@ -77,6 +77,38 @@
     host.appendChild(f.s);
   }
 
+  // a price over time with horizontal reference lines (entry price, current price) labelled on the right, and markers for buys/sells
+  // pts: [{ t (ms), value, label }], refs: [{ value, text, color, dash }], marks: [{ t, kind: 'buy'|'sell', tip }]
+  function price(host, pts, { height = 300, refs = [], marks = [], fmt = (v) => String(v), color = 'var(--blue)' } = {}) {
+    host.innerHTML = ''; if (pts.length < 2) { host.innerHTML = '<div class="muted" style="padding:40px 0;text-align:center">Pro tohle období nejsou data.</div>'; return; }
+    const w = Math.max(320, host.clientWidth || 700), h = height, pad = { l: 8, r: 92, t: 12, b: 24 }; const s = svg(w, h);
+    const vals = [...pts.map(p => p.value), ...refs.map(r => r.value).filter(v => v != null)];
+    let mn = Math.min(...vals), mx = Math.max(...vals); const span = (mx - mn) || mx * 0.02 || 1; mn -= span * 0.08; mx += span * 0.08;
+    const t0 = pts[0].t, t1 = pts[pts.length - 1].t; const iw = w - pad.l - pad.r, ih = h - pad.t - pad.b;
+    const X = t => pad.l + (t1 === t0 ? 0 : (t - t0) / (t1 - t0) * iw), Y = v => pad.t + ih - (v - mn) / (mx - mn) * ih;
+    for (let i = 0; i <= 4; i++) { const v = mn + (mx - mn) * i / 4, y = Y(v); el('line', { x1: pad.l, x2: w - pad.r, y1: y, y2: y, class: 'grid-l' }, s); const tx = el('text', { x: w - pad.r + 8, y: y + 4, class: 'axis' }, s); tx.textContent = fmt(v); }
+    const id = 'grad' + (++gid); const defs = el('defs', {}, s); const g = el('linearGradient', { id, x1: 0, x2: 0, y1: 0, y2: 1 }, defs);
+    el('stop', { offset: '0', 'stop-color': color, 'stop-opacity': '.30' }, g); el('stop', { offset: '1', 'stop-color': color, 'stop-opacity': '0' }, g);
+    const line = pts.map((p, i) => `${i ? 'L' : 'M'}${X(p.t).toFixed(1)},${Y(p.value).toFixed(1)}`).join('');
+    el('path', { d: `${line}L${X(t1)},${pad.t + ih}L${X(t0)},${pad.t + ih}Z`, fill: `url(#${id})` }, s);
+    el('path', { d: line, class: 'ln', style: `stroke:${color};stroke-width:2` }, s);
+    for (const r of refs) { if (r.value == null) continue; const y = Y(r.value);
+      el('line', { x1: pad.l, x2: w - pad.r, y1: y, y2: y, stroke: r.color, 'stroke-width': 1.5, 'stroke-dasharray': r.dash ? '6 5' : '' }, s);
+      el('rect', { x: w - pad.r + 2, y: y - 10, width: pad.r - 4, height: 20, rx: 6, fill: r.color }, s);
+      const tx = el('text', { x: w - pad.r + 8, y: y + 4, class: 'axis', style: 'fill:#fff;font-weight:600' }, s); tx.textContent = r.text || fmt(r.value); }
+    for (const m of marks) { if (m.t < t0 || m.t > t1) continue; let best = pts[0]; for (const p of pts) if (Math.abs(p.t - m.t) < Math.abs(best.t - m.t)) best = p;
+      const c = el('circle', { cx: X(m.t), cy: Y(m.value ?? best.value), r: 6, fill: m.kind === 'sell' ? 'var(--orange)' : 'var(--green)', stroke: 'var(--surface)', 'stroke-width': 2 }, s);
+      c.addEventListener('mousemove', e => showTip(e, m.tip)); c.addEventListener('mouseleave', hideTip); }
+    const dot = el('circle', { r: 5, fill: color, stroke: 'var(--surface)', 'stroke-width': 2, style: 'display:none;pointer-events:none' }, s);
+    const hit = el('rect', { x: pad.l, y: pad.t, width: iw, height: ih, fill: 'transparent' }, s); s.insertBefore(hit, s.querySelector('circle'));
+    hit.addEventListener('mousemove', e => { const r = s.getBoundingClientRect(); const t = t0 + ((e.clientX - r.left) / r.width * w - pad.l) / iw * (t1 - t0);
+      let best = pts[0]; for (const p of pts) if (Math.abs(p.t - t) < Math.abs(best.t - t)) best = p;
+      dot.setAttribute('cx', X(best.t)); dot.setAttribute('cy', Y(best.value)); dot.style.display = ''; showTip(e, `${best.label}<br><b>${fmt(best.value)}</b>`); });
+    hit.addEventListener('mouseleave', () => { dot.style.display = 'none'; hideTip(); });
+    const n = Math.max(2, Math.floor(iw / 110)); for (let i = 0; i <= n; i++) { const p = pts[Math.round(i / n * (pts.length - 1))]; const tx = el('text', { x: X(p.t), y: h - 6, 'text-anchor': i === 0 ? 'start' : i === n ? 'end' : 'middle', class: 'axis' }, s); tx.textContent = p.axis || p.label; }
+    host.appendChild(s);
+  }
+
   // several lines over the same labels: series = [{ values, color, name }]
   function lines(host, series, labels, { height = 200, fmtY, fmtTip } = {}) {
     host.innerHTML = ''; const f = frame(host, height, Math.max(...series.flatMap(x => x.values)), fmtY);
@@ -107,5 +139,5 @@
     host.appendChild(f.s);
   }
 
-  window.Charts = { bars, area, lines, combo, short };
+  window.Charts = { bars, area, lines, combo, short, price };
 })();
