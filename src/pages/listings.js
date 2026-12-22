@@ -6,12 +6,14 @@ const { C, api, $, $$, esc, ic, num, kc0, toast, call, sys, confirmBox, modal } 
 const KIND = { delist: ['Stáhnout', 'bad'], relist: ['Znovu vystavit', 'ok'] };
 const when = (iso) => { if (!iso) return ''; const d = new Date(iso); return `${d.getDate()}. ${d.getMonth() + 1}. ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
 
+const canSync = (p) => p.viaApi || (p.reader === 'ready' && p.session);
 const TABS = [['tasks', 'Úkoly po prodejích'], ['missing', 'Chybí zalistovat'], ['plats', 'Platformy']];
 async function render(m, st, extra, alive) {
   st.tab = st.tab || (extra && extra.tab) || 'tasks';
   if (st.tab === 'missing') return renderMissing(m, st, alive);
   const [open, done, plats, reports] = await Promise.all([call('listListingTasks', { status: 'open' }), st.history ? call('listListingTasks', { status: 'closed' }) : Promise.resolve(null), sys('platformStatus').catch(() => []), call('platformSyncReports')]);
   const rep = new Map(reports.filter(Boolean).map(r => [r.channel_id, r]));
+  const apiPlat = new Set(plats.filter(p => p.viaApi).map(p => p.id));
   st.openRep = st.openRep || {};
   const READER = { ready: ['ok', 'Čtení inzerátů napojeno'], pending: ['', 'Čtení: čekám na podklady'], none: ['', 'Tuhle platformu zatím neznám'] };
   const report = (p) => { const r = rep.get(p.id); if (!r) return '';
@@ -20,6 +22,10 @@ async function render(m, st, extra, alive) {
     return `<div class="sync small"><span class="muted">Načteno ${when(r.at)}:</span> na platformě <b>${num(r.total)}</b> ks · spárováno <b>${num(r.matched)}</b>${r.added ? ` (nově označeno ${num(r.added)})` : ''}
       ${r.unmatched.length ? ` · <a href="#" data-rep="${p.id}">nespárováno ${num(r.unmatched.length)}</a>` : ''}
       ${r.gone.length ? ` · <a href="#" data-rep="${p.id}" class="warn">už tam není ${num(r.gone.length)}</a>` : ''}
+      ${r.orders && r.orders.length ? `<div class="syncd orders"><p><b>Nové prodeje na ${esc(p.name)}</b> (objednávky, které ještě nejsou zapsané)</p><div class="list">${r.orders.map(o => `<div class="li">
+          <span class="pill ${o.consigned ? '' : 'warn'}">${esc(o.status || '')}</span>
+          <span class="sp"><b>${esc(o.name)}</b> <span class="muted small">vel. ${esc(o.size)} · ${esc(o.sku)} · ${esc(o.ref)} · ${o.sold_at ? C.fmtDate(o.sold_at) : ''} · výplata ${esc(String(o.payout))} ${esc(o.currency)}${o.consigned ? ' · konsignace' : ''}</span></span>
+          ${o.item_id ? `<button class="btn sm primary" data-rec="${p.id}|${esc(o.ref)}|${o.item_id}">Zapsat prodej</button>` : `<button class="btn sm" data-recpick="${p.id}|${esc(o.ref)}">Vybrat kus a zapsat</button>`}</div>`).join('')}</div></div>` : ''}
       ${shown ? `<div class="syncd">
         ${r.gone.length ? `<p><b>Označené tady, ale na platformě už nejsou</b> (prodáno tam, nebo stažené). Zkontroluj prodeje a pak je odznač.</p>
           <div class="list">${r.gone.map(g => `<div class="li"><span class="sp">${esc(g.name)} <span class="muted">vel. ${esc(g.size)}${g.sku ? ' · ' + esc(g.sku) : ''}</span></span><button class="btn sm ghost" data-unmark="${p.id}:${g.id}">Odznačit</button></div>`).join('')}</div>
@@ -33,6 +39,7 @@ async function render(m, st, extra, alive) {
       <span class="sp"><b>${esc(t.name)}</b> <span class="muted small">vel. ${esc(t.size)}${t.sku ? ' · ' + esc(t.sku) : ''}</span><br>
         <span class="small">${t.kind === 'relist' ? `na <b>${esc(t.channel_name)}</b>: stejný kus je skladem${t.purchase_price != null ? ` (nákup ${kc0(t.purchase_price)})` : ''}, inzeráty na ostatních platformách zůstaly` : `z <b>${esc(t.channel_name)}</b>: poslední kus${t.sold_on ? `, prodán na ${esc(t.sold_on)}` : ''}`}${t.sale_date ? ` · ${C.fmtDate(t.sale_date)}` : ''}</span>
         ${t.stale ? '<br><span class="small muted">Tenhle kus už mezitím není skladem, úkol můžeš přeskočit.</span>' : ''}</span>
+      ${apiPlat.has(t.channel_id) && !t.stale ? (t.kind === 'delist' ? `<button class="btn sm primary" data-apidel="${t.id}">${ic('sync')}Stáhnout přes API</button>` : `<button class="btn sm primary" data-apilist="${t.id}">${ic('upload')}Vystavit přes API</button>`) : ''}
       ${t.kind === 'delist' ? `<button class="btn sm" data-find="${t.id}" title="Otevře ${esc(t.channel_name)}, najde inzerát a označí tlačítko pro smazání">${ic('eye')}Najít inzerát</button>`
         : `<button class="btn sm" data-prep="${t.id}" title="Otevře formulář nového inzerátu na ${esc(t.channel_name)} a napíše SKU">${ic('plus')}Připravit inzerát</button>`}
       <button class="btn sm ghost" data-open="${t.channel_id}" title="Otevřít ${esc(t.channel_name)} v aplikaci">${ic('globe')}Otevřít</button>
@@ -48,13 +55,13 @@ async function render(m, st, extra, alive) {
         <span class="sp">${esc(t.name)} <span class="muted small">vel. ${esc(t.size)} · ${esc(t.channel_name)}</span></span><span class="small muted">${when(t.done_at)}</span><button class="btn sm ghost" data-reopen="${t.id}">Vrátit</button></div>`).join('') || '<p class="muted small">Zatím nic.</p>'}</div>` : ''}
     </div>` : ''}
     ${st.tab === 'plats' ? `
-    <div class="panel"><h2>Platformy ${plats.some(p => p.reader === 'ready' && p.session) ? '<button class="btn sm" id="syncall" style="float:right">' + ic('sync') + 'Načíst inzeráty ze všech</button>' : ''}</h2>
+    <div class="panel"><h2>Platformy ${plats.some(canSync) ? '<button class="btn sm" id="syncall" style="float:right">' + ic('sync') + 'Načíst inzeráty ze všech</button>' : ''}</h2>
       <p class="small muted" style="margin-top:-6px">Platforma se otevře v okně aplikace. Přihlásíš se jako obvykle a aplikace si zapamatuje přihlášení (heslo neukládá, to zná jen platforma).</p>
       <p class="small muted">Kde načítání nejde, označ zalistované kusy ručně: v záložce <b>Chybí zalistovat</b> klikni na ✕ u platformy (kliknutím na ✓ označení zrušíš), nebo v detailu kusu ve Skladu. Nespárované inzeráty z načtení napároješ tlačítkem <b>Napárovat</b> a aplikace si to pro příště zapamatuje.</p>
       <p class="small muted">„Načíst inzeráty“ projde v pozadí tvoje aktivní inzeráty na platformě a u kusů skladem je označí jako zalistované (podle SKU, jinak podle názvu, a velikosti). Nic na platformě nemění.</p>
       <div class="list">${plats.map(p => `<div class="li plat"><span class="sp"><b>${esc(p.name)}</b> <span class="muted small">${esc(p.url)}</span></span>
-        <span class="pill ${p.session ? 'ok' : ''}">${p.session ? 'Přihlášení uloženo' : 'Nepřihlášeno'}</span><span class="pill ${READER[p.reader][0]}">${READER[p.reader][1]}</span>${p.api ? `<span class="pill ok" title="Klíč uložen ${when(p.api.at)}">API ${esc(p.api.hint || '')}</span>` : ''}
-        ${p.reader === 'ready' && p.session ? `<button class="btn sm primary" data-sync="${p.id}" ${p.syncing || st.busy?.[p.id] ? 'disabled' : ''}>${p.syncing || st.busy?.[p.id] ? 'Načítám…' : ic('sync') + 'Načíst inzeráty'}</button>` : ''}
+        <span class="pill ${p.session ? 'ok' : ''}">${p.session ? 'Přihlášení uloženo' : 'Nepřihlášeno'}</span>${p.viaApi ? '<span class="pill ok" title="Inzeráty, prodeje, vystavování a stahování jdou přes API">Napojeno přes API</span>' : `<span class="pill ${READER[p.reader][0]}">${READER[p.reader][1]}</span>`}${p.api ? `<span class="pill ok" title="Klíč uložen ${when(p.api.at)}">API ${esc(p.api.hint || '')}</span>` : ''}
+        ${canSync(p) ? `<button class="btn sm primary" data-sync="${p.id}" ${p.syncing || st.busy?.[p.id] ? 'disabled' : ''}>${p.syncing || st.busy?.[p.id] ? 'Načítám…' : ic('sync') + 'Načíst inzeráty'}</button>` : ''}
         <button class="btn sm" data-open="${p.id}">${ic('globe')}${p.session ? 'Otevřít' : 'Přihlásit'}</button>${p.session ? `<button class="btn sm ghost" data-logout="${p.id}">Odhlásit</button>` : ''}<button class="btn sm ghost" data-api="${p.id}">API</button>
         ${report(p)}</div>`).join('') || '<p class="muted">Žádná platforma není zapnutá (Nastavení → Prodejní kanály → Listuji zde).</p>'}</div>
     </div>
@@ -73,6 +80,10 @@ async function render(m, st, extra, alive) {
   const after = async () => { window.App.updateBadge(); rerender(); };
   $$('[data-open]', m).forEach(b => b.onclick = () => sys('platformOpen', +b.dataset.open));
   const byId = (id) => open.find(t => t.id === id);
+  $$('[data-apidel]', m).forEach(b => b.onclick = async () => { const t = byId(+b.dataset.apidel);
+    if (!await confirmBox('Stáhnout inzerát?', `Na ${t.channel_name} se přes API smaže inzerát ${t.name} vel. ${t.size}${t.ext_id ? '' : ' (dohledám ho podle SKU a velikosti)'}. Tohle nejde vrátit.`, { ok: 'Stáhnout' })) return;
+    b.disabled = true; try { await sys('apiDelist', t.id); toast('Staženo, úkol je hotový'); } catch (e) { toast(e.message || String(e), true); } after(); });
+  $$('[data-apilist]', m).forEach(b => b.onclick = () => { const t = byId(+b.dataset.apilist); listDialog(t.channel_id, t.channel_name, t.item_id, t.id, after); });
   $$('[data-find]', m).forEach(b => b.onclick = async () => { const t = byId(+b.dataset.find); b.disabled = true; toast('Hledám inzerát na ' + t.channel_name + '…');
     try { const r = await sys('platformFind', t.channel_id, { ext_id: t.ext_id, name: t.name, size: t.size }); toast(r.found ? (r.del ? 'Inzerát je označený žlutě, tlačítko pro smazání červeně. Smaž ho a pak dej Hotovo.' : 'Inzerát je označený žlutě. Smaž ho a pak dej Hotovo.') : 'Inzerát jsem na stránce nenašel, najdi ho prosím ručně.', !r.found); }
     catch (e) { toast(e.message || String(e), true); } finally { b.disabled = false; } });
@@ -91,7 +102,11 @@ async function render(m, st, extra, alive) {
     finally { delete st.busy[id]; window.App.updateBadge(); rerender(); }
   };
   $$('[data-sync]', m).forEach(b => b.onclick = () => runSync(+b.dataset.sync));
-  const all = $('#syncall', m); if (all) all.onclick = async () => { for (const p of plats.filter(p => p.reader === 'ready' && p.session)) await runSync(p.id); };
+  const all = $('#syncall', m); if (all) all.onclick = async () => { for (const p of plats.filter(canSync)) await runSync(p.id); };
+  $$('[data-rec]', m).forEach(b => b.onclick = async () => { const [c, ref, it] = b.dataset.rec.split('|'); b.disabled = true;
+    try { await sys('apiRecordOrder', +c, ref, +it); toast('Prodej zapsán, úkoly pro ostatní platformy jsou v záložce Úkoly po prodejích'); window.App.updateBadge(); } catch (e) { toast(e.message || String(e), true); } rerender(); });
+  $$('[data-recpick]', m).forEach(b => b.onclick = () => { const [c, ref] = b.dataset.recpick.split('|'); const r = rep.get(+c); const o = r.orders.find(x => x.ref === ref);
+    pickDialog(`Zapsat prodej ${ref}`, o, async (itemId) => { await sys('apiRecordOrder', +c, ref, itemId); toast('Prodej zapsán'); window.App.updateBadge(); rerender(); }); });
   $$('[data-pair]', m).forEach(b => b.onclick = () => { const [c, i] = b.dataset.pair.split(':').map(Number); const r = rep.get(c); pairDialog(c, r.channel_name, r.unmatched[i], rerender); });
   $$('[data-rep]', m).forEach(a => a.onclick = (e) => { e.preventDefault(); const id = +a.dataset.rep; st.openRep[id] = !st.openRep[id]; rerender(); });
   $$('[data-unmark]', m).forEach(b => b.onclick = async () => { const [c, i] = b.dataset.unmark.split(':').map(Number); await call('unmarkGone', c, [i]); rerender(); });
@@ -122,13 +137,18 @@ async function renderMissing(m, st, alive) {
         <select id="wh" style="width:auto"><option value="main" ${st.wh !== 'all' ? 'selected' : ''}>Hlavní sklad</option><option value="all" ${st.wh === 'all' ? 'selected' : ''}>Všechny sklady</option></select>
         <input type="search" id="q" placeholder="Hledat název nebo SKU" value="${esc(st.q || '')}" style="width:220px">
       </div>
-      ${rows.length ? `<div class="tablewrap" style="max-height:62vh"><table class="t miss"><thead><tr><th>Produkt</th><th>Vel.</th><th class="r">Ks</th>${d.platforms.map(p => `<th class="c" title="${esc(p.name)}">${esc(p.name.split(/[ (]/)[0])}</th>`).join('')}</tr></thead><tbody>
+      ${rows.length ? `<div class="tablewrap" style="max-height:62vh"><table class="t miss"><thead><tr><th>Produkt</th><th>Vel.</th><th class="r">Ks</th>${d.platforms.map(p => `<th class="c" title="${esc(p.name)}">${esc(p.name.replace(/\s*\(.*\)\s*/, ''))}</th>`).join('')}</tr></thead><tbody>
         ${rows.map(r => `<tr><td><b>${esc(r.name)}</b><br><span class="muted small">${esc(r.sku || '')}</span></td><td>${esc(r.size)}</td><td class="r">${num(r.count)}</td>${d.platforms.map(p => `<td class="c">${cell(r, p)}</td>`).join('')}</tr>`).join('')}
       </tbody></table></div>` : '<p class="muted">Všechno je zalistované všude, kde listuješ.</p>'}
     </div>`;
   bindTabs(m, st);
   $$('[data-plat]', m).forEach(b => b.onclick = () => { st.plat = b.dataset.plat ? +b.dataset.plat : null; window.App.refresh(); });
+  const apiCh = new Set((await sys('platformStatus').catch(() => [])).filter(p => p.viaApi).map(p => p.id));
   $$('[data-tg]', m).forEach(b => b.onclick = async () => { const [pid, size, ch, on] = b.dataset.tg.split('|');
+    if (on === '1' && apiCh.has(+ch)) { const r = rows.find(x => x.product_id === +pid && x.size === size); const chName = d.platforms.find(p => p.id === +ch).name;
+      const pick = await choiceBox(`${chName}: ${r.name} vel. ${size}`, 'Kus jde vystavit přímo přes API, nebo ho jen označit jako zalistovaný (když už inzerát máš).', [['api', 'Vystavit přes API'], ['mark', 'Jen označit']]);
+      if (pick === 'api') return listDialog(+ch, chName, r.item_ids.find(Boolean), null, () => window.App.refresh());
+      if (pick !== 'mark') return; }
     await call('toggleGroupListing', { product_id: +pid, size, channel_id: +ch, on: on === '1', warehouse: st.wh === 'all' ? 'all' : 'main' }); window.App.updateBadge(); window.App.refresh(); });
   $('#wh', m).onchange = (e) => { st.wh = e.target.value; window.App.refresh(); };
   const qi = $('#q', m); qi.oninput = () => { st.q = qi.value; clearTimeout(st.qt); st.qt = setTimeout(() => { window.App.refresh(); setTimeout(() => { const n = $('#q', m); if (n) { n.focus(); n.setSelectionRange(n.value.length, n.value.length); } }, 30); }, 250); };
@@ -146,9 +166,10 @@ function apiDialog(p, done) {
       <label style="flex:1;margin:0">Adresa dokumentace API <span class="muted small">(i když je mimo stránky platformy)</span><input type="text" name="docs" value="${esc(p.docsUrl || '')}" placeholder="https://…/api/docs"></label>
       <button class="btn" data-docs>${ic('globe')}Otevřít v okně platformy</button></div>
     <p class="small muted">Dokumentace se otevře v okně platformy, kde jsi přihlášený. Až se načte, dej v menu okna <b>📄 Uložit dokumentaci API</b> a soubor ze složky Milda platformy mi pošli.</p>
-    <p class="small muted">Jak platforma API používá, se liší. Pošli mi odkaz na její dokumentaci API (nebo stavbu stránky „API Access“) a napojím čtení inzerátů a prodejů přes klíč.</p>
-    <div class="foot">${p.api ? '<button class="btn danger" data-del style="margin-right:auto">Odebrat klíč</button>' : ''}<button class="btn" data-no>Zavřít</button><button class="btn primary" data-save>Uložit</button></div>`, (root, close) => {
+    ${p.apiActions ? `<p class="small">S klíčem jde u ${esc(p.name)} všechno přes API: načtení inzerátů a nových prodejů, vystavení (Margin scheme), stažení inzerátu, kontrola SKU v katalogu a žádost o přidání SKU. Klíč vytvoříš v účtu ${esc(p.name)} (Seller API, začíná <b>nsk_</b>).</p>` : '<p class="small muted">Jak platforma API používá, se liší. Pošli mi její dokumentaci API (📄 v menu okna platformy) a napojím ji.</p>'}
+    <div class="foot">${p.api ? '<button class="btn danger" data-del>Odebrat klíč</button>' : ''}${p.api && p.apiActions ? '<button class="btn" data-test style="margin-right:auto">Vyzkoušet klíč</button>' : '<span style="margin-right:auto"></span>'}<button class="btn" data-no>Zavřít</button><button class="btn primary" data-save>Uložit</button></div>`, (root, close) => {
     $('[data-no]', root).onclick = close;
+    const tb = $('[data-test]', root); if (tb) tb.onclick = async () => { tb.disabled = true; try { const r = await sys('apiTest', p.id); toast(`Klíč funguje: účet ${r.username}, měna ${r.currency}${r.vacation ? ', zapnutý režim dovolené' : ''}`); } catch (e) { toast(e.message || String(e), true); } tb.disabled = false; };
     $('[data-docs]', root).onclick = async () => { try { await sys('platformDocs', p.id, $('[name=docs]', root).value); } catch (e) { toast(e.message || String(e), true); } };
     const del = $('[data-del]', root); if (del) del.onclick = async () => { await sys('platformApiRemove', p.id); toast('Klíč odebrán'); close(); done(); };
     $('[data-save]', root).onclick = async () => {
@@ -159,6 +180,44 @@ function apiDialog(p, done) {
   });
 }
 
+function choiceBox(title, text, options) {
+  return new Promise((resolve) => modal(`<h2>${esc(title)}</h2><p>${esc(text)}</p><div class="foot"><button class="btn" data-c="">Zrušit</button>${options.map(([k, l], i) => `<button class="btn ${i === 0 ? 'primary' : ''}" data-c="${k}">${esc(l)}</button>`).join('')}</div>`,
+    (root, close) => { $$('[data-c]', root).forEach(b => b.onclick = () => { resolve(b.dataset.c || null); close(); }); }, { onClose: () => resolve(null) }));
+}
+// a new listing through the API: the platform's lowest ask as a hint, payout and currency, the platform's terms confirmed by the person
+function listDialog(channelId, channelName, itemId, taskId, done) {
+  modal(`<h2>Vystavit přes API · ${esc(channelName)}</h2><div class="ld"><p class="muted">Načítám údaje z ${esc(channelName)}…</p></div>`, async (root, close) => {
+    let info; try { info = await sys('apiListInfo', channelId, itemId); } catch (e) { $('.ld', root).innerHTML = `<p class="bad">${esc(e.message || String(e))}</p><div class="foot"><button class="btn" data-no>Zavřít</button></div>`; $('[data-no]', root).onclick = close; return; }
+    const it = info.item;
+    $('.ld', root).innerHTML = `<p><b>${esc(it.name)}</b> <span class="muted">vel. ${esc(it.size)} · ${esc(it.sku)}${it.purchase_price != null ? ` · nákup ${kc0(it.purchase_price)}` : ''}</span></p>
+      ${!info.known ? `<p class="bad">${esc(channelName)} tohle SKU v katalogu nemá. Najdeš ho v záložce SKU, kde o přidání můžeš požádat přes API.</p>` : !info.sizeKnown ? `<p class="warn">Velikost ${esc(it.size)} v katalogu ${esc(channelName)} nevidím, inzerát se nemusí vytvořit.</p>` : ''}
+      <p class="small">${info.lowest ? `Nejnižší nabídka ostatních prodejců: <b>${esc(String(info.lowest.amount))} ${esc(info.lowest.currency)}</b> (výplata, se kterou budeš nejlevnější).` : 'Nejnižší nabídku jsem nezjistil.'} DPH: <b>${esc(info.vat)}</b>.</p>
+      <div class="row" style="gap:8px"><label style="flex:1">Výplata (kolik ti pošlou)<input type="text" name="payout" inputmode="decimal" value="${info.lowest ? esc(String(info.lowest.amount)) : ''}"></label>
+        <label style="width:120px">Měna<select name="cur">${['EUR', 'DKK', 'SEK'].map(c => `<option ${c === (info.lowest ? info.lowest.currency : info.currency) ? 'selected' : ''}>${c}</option>`).join('')}</select></label></div>
+      <label class="chk"><input type="checkbox" name="terms"> Souhlasím s prodejními podmínkami ${esc(channelName)} pro tento inzerát</label>
+      <div class="foot"><button class="btn" data-no>Zrušit</button><button class="btn primary" data-go ${info.known ? '' : 'disabled'}>Vystavit</button></div>`;
+    $('[data-no]', root).onclick = close;
+    $('[data-go]', root).onclick = async () => {
+      if (!$('[name=terms]', root).checked) return toast('Potvrď prodejní podmínky.', true);
+      try { await sys('apiList', channelId, { item_id: it.id, payout: $('[name=payout]', root).value, currency: $('[name=cur]', root).value, terms: true, task_id: taskId }); toast('Inzerát je vystavený'); close(); done(); }
+      catch (e) { toast(e.message || String(e), true); }
+    };
+  });
+}
+// choosing the piece for something read from a platform (an order without a clear piece)
+function pickDialog(title, u, onPick) {
+  modal(`<h2>${esc(title)}</h2><p>Na platformě: <b>${esc(u.name)}</b> <span class="muted">vel. ${esc(u.size)}${u.sku ? ' · ' + esc(u.sku) : ''}</span></p>
+    <input type="search" name="q" placeholder="Hledat ve skladu"><div class="list pairlist" style="max-height:44vh;overflow:auto;margin:8px 0"></div>
+    <div class="foot"><button class="btn" data-no>Zrušit</button><button class="btn primary" data-save disabled>Zapsat</button></div>`, (root, close) => {
+    let pick = null; const listEl = $('.pairlist', root); const save = $('[data-save]', root);
+    const load = async (q) => { const rows = await call('pairCandidates', { name: u.name, size: u.size, sku: u.sku, q });
+      listEl.innerHTML = rows.map(r => `<label class="li pairrow"><input type="radio" name="it" value="${r.id}"><span class="sp"><b>${esc(r.name)}</b> <span class="muted small">vel. ${esc(r.size)} · ${esc(r.sku || '')} · ${esc(r.warehouse || '')}</span></span></label>`).join('') || '<p class="muted small">Nic skladem neodpovídá.</p>';
+      $$('input[name=it]', listEl).forEach(x => x.onchange = () => { pick = +x.value; save.disabled = false; }); };
+    load(''); let tm = null; $('[name=q]', root).oninput = (e) => { clearTimeout(tm); tm = setTimeout(() => load(e.target.value), 200); };
+    $('[data-no]', root).onclick = close;
+    save.onclick = async () => { try { await onPick(pick); close(); } catch (e) { toast(e.message || String(e), true); } };
+  });
+}
 // pairing a listing from the platform with a piece in stock by hand
 function pairDialog(channelId, channelName, u, done) {
   modal(`<h2>Napárovat · ${esc(channelName)}</h2>

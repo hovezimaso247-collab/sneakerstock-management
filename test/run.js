@@ -592,6 +592,57 @@ const throwsMsg = (fn, re) => assert.throws(fn, (e) => re.test(e.message));
     const d = S.dashboard(dr, { from: '2026-12-01', to: '2026-12-31' }); assert.equal(Math.round(d.totals.roi), 30);
     ok('ROI ve statistikách a v přehledu (i po nákladech)');
   }
+  // ---- 2.6: NordicSneakers Seller API ----
+  await (async () => {
+    const NS = require('../lib/nordicapi');
+    // a fake NordicSneakers that answers like the documentation says
+    const live = [{ id: 'L1', slug: 'panda', name: 'Nike Dunk Low Panda', sku: 'DD1391-100', size: '42', payout_amount: { amount: 90, currency: 'EUR' }, vat_type: 'Margin scheme', note: '', is_consigned: false },
+      { id: 'L2', slug: 'aj3', name: 'Air Jordan 3', sku: 'FZ4811-001', size: '38,5', payout_amount: { amount: 150, currency: 'EUR' }, vat_type: 'Margin scheme', note: '', is_consigned: true }];
+    const calls = []; let n = 100;
+    const fake = async (url, o) => {
+      const u = new URL(url); const body = o.body ? JSON.parse(o.body) : null; calls.push([o.method, u.pathname + u.search, body, o.headers.Authorization]);
+      const json = (status, d) => ({ ok: status < 300, status, text: async () => JSON.stringify(d) });
+      if (o.headers.Authorization !== 'Bearer nsk_test') return json(401, { error: 'Unauthorized' });
+      const p = u.pathname.replace('/seller/api', '');
+      if (p === '/me') return json(200, { username: 'milda', preferred_currency: 'EUR', vacation_mode: false });
+      if (p === '/listings' && o.method === 'GET') { const c = u.searchParams.get('is_consigned') === 'true'; const rows = live.filter(l => l.is_consigned === c); return json(200, { listings: u.searchParams.get('page') === '1' ? rows : [], total: rows.length, page: 1, limit: 100 }); }
+      if (p === '/listings' && o.method === 'POST') { const made = body.filter(r => r.terms_accepted && r.vat_type === 'Margin scheme' && r.sku === 'DD1391-100').map(r => ({ id: 'L' + (++n), sku: r.sku, size: r.size, name: 'Nike Dunk Low Panda', payout_amount: { amount: r.payout_amount, currency: r.currency }, is_consigned: false })); live.push(...made); return json(201, { listings: made }); }
+      if (p === '/listings' && o.method === 'DELETE') { const ids = body.listing_ids.filter(id => live.some(l => l.id === id && !l.is_consigned)); return json(200, { message: `${ids.length} listings deleted`, deleted_ids: ids }); }
+      if (p === '/products' && o.method === 'POST') return json(200, /DD1391/i.test(body.query) ? [{ slug: 'panda', skus: ['DD1391-100', 'DD1503-101'], name: 'Nike Dunk Low Panda', sizes: ['42', '42 2/3'] }] : []);
+      if (p === '/lowest-asks') return json(200, body.pairs.map(x => ({ slug: 'panda', size: x.size, vat_type: x.vat_type, is_consigned: false, lowest_ask: { amount: 85.5, currency: 'EUR' }, is_my_listing: false })));
+      if (p === '/orders') return json(200, { total: 1, page: 1, limit: 100, orders: u.searchParams.get('is_consigned') === 'true' ? [] : [{ reference_id: 'NS9522', status: 'Pending', is_shipped: false, is_paid: false, sold_at: '2026-12-21T17:34:00', item: live[0] }] });
+      if (p === '/product-requests') return json(201, { ok: true });
+      return json(404, { error: 'nope' });
+    };
+    await assert.rejects(() => NS.client('spatny', { fetchFn: fake }).me(), /odmítl API klíč/);
+    const api = NS.client('nsk_test', { fetchFn: fake, wait: async () => {} });
+    assert.equal((await api.me()).username, 'milda');
+    const L = await api.listings(); assert.deepEqual(L.map(l => l.id), ['L1', 'L2']);
+    assert.equal(NS.toNordicSize('42.5'), '42,5'); assert.equal(NS.toNordicSize('EU 43⅓'), '43 1/3');
+    assert.ok(NS.knowsSku(await api.search('dd1391-100'), 'DD1391-100')); assert.ok(!NS.knowsSku(await api.search('XX'), 'XX123-456'));
+    assert.equal((await api.lowestAsks([{ sku: 'DD1391-100', size: '42.5' }]))[0].size, '42,5');
+    await assert.rejects(() => api.create([{ sku: 'DD1391-100', size: '42', payout: 90, currency: 'EUR' }], { termsAccepted: false }), /podmínky/);
+    const made = await api.create([{ sku: 'DD1391-100', size: '42', payout: 88, currency: 'EUR' }], { termsAccepted: true }); assert.equal(made.length, 1);
+    assert.equal(calls.find(c => c[0] === 'POST' && c[1] === '/seller/api/listings')[2][0].vat_type, 'Margin scheme');
+    assert.deepEqual((await api.remove(['L1', 'L2'])).deleted_ids, ['L1']); // consigned cannot be deleted
+    assert.ok((await api.requestProduct('XX123-456', 'Please add')).ok);
+    // through the app: reading pairs pieces, an order becomes a sale, other platforms get their tasks
+    const dn = new Db(':memory:'); S._seed(dn); const P = S.listingChannels(dn); const A = P[0].id, B = P[1].id;
+    const pc = S.addItems(dn, { sku: 'DD1391-100', name: 'Nike Dunk Low Panda', lines: [{ size: '42', purchase_price: '2000' }] });
+    S.setItemListings(dn, pc[0], [B]);
+    const rep = S.applyPlatformSync(dn, A, L.map(NS.rowOf)); assert.equal(rep.matched, 1); assert.equal(rep.unmatched.length, 1);
+    const ords = (await api.orders({ group: 'unshipped' })).map(o => ({ ref: o.reference_id, status: o.status, sold_at: o.sold_at, listing_id: o.item.id, sku: o.item.sku, name: o.item.name, size: o.item.size, payout: o.item.payout_amount.amount, currency: o.item.payout_amount.currency }));
+    let r2 = S.storePlatformOrders(dn, A, ords, { via: 'api' }); assert.equal(r2.orders[0].item_id, pc[0]);
+    const done = S.recordPlatformOrder(dn, A, { ref: 'NS9522', fx_rate: '25' });
+    assert.equal(S.getItem(dn, pc[0]).status !== 'skladem', true); assert.equal(done.report.orders.length, 0);
+    const sale = dn.get("SELECT * FROM sales WHERE order_no = 'NS9522'"); assert.equal(sale.currency, 'EUR'); assert.equal(sale.price, 9000); assert.equal(sale.date, '2026-12-21');
+    assert.ok(S.listListingTasks(dn).some(t => t.channel_id === B && t.kind === 'delist'));
+    assert.throws(() => S.recordPlatformOrder(dn, A, { ref: 'NS9522', fx_rate: '25' }));
+    const pd = S.addItems(dn, { sku: 'DD1391-100', name: 'Nike Dunk Low Panda', lines: [{ size: '42.5', purchase_price: '2000' }] });
+    S.markListedVia(dn, pd[0], A, { id: 'L999', price: 88, currency: 'EUR' });
+    assert.deepEqual({ ...dn.get('SELECT ext_id, ext_price FROM item_listings WHERE item_id = ?', pd[0]) }, { ext_id: 'L999', ext_price: 8800 });
+    ok('NordicSneakers API: klíč, inzeráty, vystavení (Margin scheme), stažení, katalog, objednávky → prodej');
+  })();
   // ---- picture search helpers (StockX, 360°, GOAT) ----
   {
     const X = require('../lib/stockx');

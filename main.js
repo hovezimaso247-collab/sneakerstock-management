@@ -347,8 +347,35 @@ async function readPlatform(plat, def, progress) {
     const err = new Error(`${e.message}${file ? ` Stavba stránky je uložená ve složce Milda platformy (${path.basename(file)}), pošli mi ji.` : ''}`); throw err;
   } finally { if (!w.isDestroyed()) w.setTitle(plat.name); }
 }
+// ---- platforms with an API (NordicSneakers): everything goes through the API instead of the window ----
+const NS = require('./lib/nordicapi');
+const isNordic = (c) => /nordic/i.test((c.name || '') + ' ' + (c.url || ''));
+function apiFor(c) {
+  if (!isNordic(c)) return null; const key = platformApiKey(c.id); if (!key) return null;
+  const conf = (svc.getSettings(db).platformApi || {})[c.id] || {};
+  return NS.client(key, { base: conf.base && /^https:\/\//.test(conf.base) ? conf.base : NS.BASE, fetchFn: (u, o) => net.fetch(u, o) });
+}
+async function syncViaApi(plat, api, progress) {
+  const listings = await api.listings(); progress(listings.length);
+  const report = svc.applyPlatformSync(db, plat.id, listings.map(NS.rowOf));
+  // new sales: orders waiting to be shipped, and consignment sales
+  const orders = [...await api.orders({ group: 'unshipped' }), ...await api.orders({ consigned: true, pages: 1 })];
+  const rows = orders.filter(o => o.item && o.status !== 'Cancelled').map(o => ({ ref: o.reference_id, status: o.status, sold_at: o.sold_at, listing_id: o.item.id, sku: o.item.sku, name: o.item.name, size: o.item.size,
+    payout: o.item.payout_amount ? o.item.payout_amount.amount : null, currency: o.item.payout_amount ? o.item.payout_amount.currency : 'EUR', consigned: !!o.item.is_consigned })).filter(o => o.payout != null);
+  return svc.storePlatformOrders(db, plat.id, rows, { via: 'api' }) || report;
+}
 async function syncPlatform(id) {
   const plat = platOf(id); const def = PL.defFor(plat);
+  const api = apiFor(plat);
+  if (api) {
+    if (syncing.has(plat.id)) return syncing.get(plat.id);
+    const job = (async () => {
+      try { return await syncViaApi(plat, api, (n) => send('platform:progress', { id: plat.id, count: n })); }
+      catch (e) { svc.applyPlatformSync(db, plat.id, null, { error: e.message || e }); throw e; }
+      finally { syncing.delete(plat.id); send('data:changed', { what: 'items' }); }
+    })();
+    syncing.set(plat.id, job); return job;
+  }
   if (!def) throw new Error(`Platformu ${plat.name} zatím neumím číst.`);
   if (def.pending) throw new Error(def.pending);
   if (syncing.has(plat.id)) return syncing.get(plat.id);
@@ -408,6 +435,20 @@ async function checkOneSku(w, sell, sku, name) {
 }
 async function checkSkus(id, { all = false } = {}) {
   const plat = platOf(id); const sell = sellFor(plat); const url = sell && sell.url;
+  const api = apiFor(plat);
+  if (api) {
+    if (skuJobs.has(plat.id)) throw new Error('Kontrola už běží.');
+    const list = svc.skusToCheck(db, plat.id, { all }); const job = { stop: false, progress: { done: 0, total: list.length, missing: 0 } }; skuJobs.set(plat.id, job);
+    try {
+      for (const it of list) { if (job.stop) break;
+        const units = await api.search(it.sku, 10);
+        if (svc.recordSkuCheck(db, plat.id, { ...it, found: NS.knowsSku(units, it.sku) }) === 'missing') job.progress.missing++;
+        job.progress.done++; send('sku:progress', { id: plat.id, ...job.progress }); await wait(250);
+      }
+      svc.addLog(db, 'sklad', `${plat.name}: přes API zkontrolováno ${job.progress.done} SKU, chybí ${job.progress.missing}`);
+      return { ...job.progress, stopped: job.stop };
+    } finally { skuJobs.delete(plat.id); send('data:changed', { what: 'skus' }); }
+  }
   if (!url) throw new Error(`U ${plat.name} zatím nevím, kde se zakládá nový inzerát. Otevři platformu, jdi na stránku pro nový inzerát a v menu okna klikni na „📌 Tady se zakládá nový inzerát“.`);
   if (skuJobs.has(plat.id)) throw new Error('Kontrola už běží.');
   const list = svc.skusToCheck(db, plat.id, { all });
@@ -448,12 +489,59 @@ async function prepareListing(id, { sku, name }) {
   try { await checkOneSku(w, sell, sku, name); } catch (_) { return { form: true, typed: false }; }
   w.focus(); return { form: true, typed: true };
 }
+// API actions the person starts with a click in the app
+async function apiDelist(taskId) {
+  const t = svc.listListingTasks(db, { status: 'all' }).find(x => x.id === taskId); if (!t) throw new Error('Úkol neexistuje.');
+  const plat = platOf(t.channel_id); const api = apiFor(plat); if (!api) throw new Error(`${plat.name} nemá uložený API klíč.`);
+  let id = t.ext_id;
+  if (!id) { const hits = (await api.listings()).filter(l => PL.normSku(l.sku) === PL.normSku(t.sku) && PL.normSize(l.size) === PL.normSize(t.size) && !l.is_consigned);
+    if (hits.length !== 1) throw new Error(hits.length ? `Na ${plat.name} je ${hits.length}× ${t.sku} vel. ${t.size}, nevím který stáhnout. Načti inzeráty, nebo ho smaž ručně.` : `Na ${plat.name} jsem inzerát ${t.sku} vel. ${t.size} nenašel. Možná už je stažený.`);
+    id = hits[0].id; }
+  const r = await api.remove([id]);
+  if (!(r && (r.deleted_ids || []).includes(id))) throw new Error(`${plat.name} inzerát nesmazal (u konsignace to nejde, ty stahuje sklad NordicSneakers).`);
+  svc.setListingTask(db, t.id, 'done', 'Staženo přes API'); svc.addLog(db, 'sklad', `${plat.name}: přes API stažen inzerát ${t.name} vel. ${t.size}`);
+  send('data:changed', { what: 'items' }); return true;
+}
+async function apiListInfo(channelId, itemId) {
+  const plat = platOf(channelId); const api = apiFor(plat); if (!api) throw new Error(`${plat.name} nemá uložený API klíč.`);
+  const it = svc.itemForListing(db, itemId); if (!it) throw new Error('Kus neexistuje.');
+  const [me, units] = await Promise.all([api.me().catch(() => null), api.search(it.sku, 5)]);
+  const known = NS.knowsSku(units, it.sku); let lowest = null;
+  if (known) { const rows = await api.lowestAsks([{ sku: it.sku, size: it.size }]).catch(() => []); const r = (rows || [])[0]; if (r && r.lowest_ask) lowest = r.lowest_ask; }
+  const unit = (units || []).find(u => (u.skus || []).some(s => PL.normSku(s) === PL.normSku(it.sku)));
+  return { item: it, known, sizeKnown: unit ? (unit.sizes || []).some(z => PL.normSize(z) === PL.normSize(it.size)) : false, lowest, currency: me && NS.CURRENCIES.includes(me.preferred_currency) ? me.preferred_currency : 'EUR', vat: NS.VAT };
+}
+async function apiList(channelId, { item_id, payout, currency, terms, task_id }) {
+  const plat = platOf(channelId); const api = apiFor(plat); if (!api) throw new Error(`${plat.name} nemá uložený API klíč.`);
+  const it = svc.itemForListing(db, item_id); if (!it || !['skladem', 'vystaveno'].includes(it.status)) throw new Error('Kus už není skladem.');
+  const amount = Number(String(payout).replace(',', '.')); if (!(amount > 0)) throw new Error('Zadej výplatu (kolik ti NordicSneakers pošle).');
+  if (!NS.CURRENCIES.includes(currency)) throw new Error('Měna musí být EUR, DKK nebo SEK.');
+  const made = await api.create([{ sku: it.sku, size: it.size, payout: amount, currency }], { termsAccepted: !!terms });
+  if (!made.length) throw new Error(`${plat.name} inzerát nevytvořil (SKU nebo velikost v katalogu nesedí, nebo je výplata příliš vysoká).`);
+  const l = made[0]; svc.markListedVia(db, it.id, plat.id, { id: l.id, price: l.payout_amount ? l.payout_amount.amount : amount, currency: l.payout_amount ? l.payout_amount.currency : currency });
+  if (task_id) svc.setListingTask(db, task_id, 'done', 'Vystaveno přes API');
+  svc.addLog(db, 'sklad', `${plat.name}: přes API vystaven ${it.name} vel. ${it.size} za ${amount} ${currency} (Margin scheme)`);
+  send('data:changed', { what: 'items' }); return { id: l.id };
+}
+async function apiRecordOrder(channelId, ref, itemId) {
+  const r = svc.platformSyncReport(db, channelId); const o = r && r.orders.find(x => x.ref === ref); if (!o) throw new Error('Objednávka už v seznamu není.');
+  const rate = o.currency === 'CZK' ? { rate: 1 } : await fx.rateFor(db, svc, o.currency, (o.sold_at || '').slice(0, 10) || new Date().toISOString().slice(0, 10), (u) => net.fetch(u));
+  const res = svc.recordPlatformOrder(db, channelId, { ref, item_id: itemId, fx_rate: rate.rate });
+  send('data:changed', { what: 'sales' }); return res;
+}
+async function apiRequestSku(rowId) {
+  const row = svc.listPlatformSkus(db).flatMap(c => c.skus).find(x => x.id === rowId); if (!row) throw new Error('Záznam neexistuje.');
+  const plat = platOf(row.channel_id); const api = apiFor(plat); if (!api) throw new Error(`${plat.name} nemá uložený API klíč.`);
+  await api.requestProduct(row.sku, `Please add ${row.sku}${row.name ? ' (' + row.name + ')' : ''}. Requested from Milda Stock Manager.`);
+  svc.setPlatformSku(db, row.id, { status: 'requested', note: 'požádáno přes API' }); send('data:changed', { what: 'skus' }); return true;
+}
 async function platformStatus() {
   const out = [];
   for (const c of svc.listingChannels(db)) {
     let cookies = 0; try { const host = new URL(c.url).hostname.split('.').slice(-2).join('.'); cookies = (await session.fromPartition(platPartition(c.id)).cookies.get({})).filter(k => String(k.domain).replace(/^\./, '').endsWith(host)).length; } catch (_) {}
     const def = PL.defFor(c); const apiConf = (svc.getSettings(db).platformApi || {})[c.id];
     out.push({ id: c.id, name: c.name, url: c.url, session: cookies > 0, open: !!platWindow(c.id), reader: def ? (def.pending ? 'pending' : 'ready') : 'none', syncing: syncing.has(c.id), listUrl: def ? def.url : null,
+      viaApi: isNordic(c) && !!(apiConf && apiConf.keyEnc), apiActions: isNordic(c),
       docsUrl: (svc.getSettings(db).platformDocs || {})[c.id] || (/nordic/i.test(c.name + ' ' + (c.url || '')) ? 'https://cdn.nordicsneakers.dk/seller/api/docs' : ''),
       api: apiConf && apiConf.keyEnc ? { base: apiConf.base || '', email: apiConf.email || '', at: apiConf.at, hint: apiConf.hint } : null, sellUrl: sellUrlFor(c), sellClicks: (sellFor(c) || { clicks: [] }).clicks.length, checking: skuJobs.has(c.id) ? skuJobs.get(c.id).progress : null });
   }
@@ -735,6 +823,12 @@ function registerIpc() {
   // the API docs may live outside the platform's own pages: open them in the platform's window (its sign-in is there)
   ipcMain.handle('sys:platformDocs', (_, id, url) => { const p = platOf(id); url = String(url || '').trim(); if (!/^https:\/\//i.test(url)) throw new Error('Adresa musí začínat https://');
     const docs = { ...(svc.getSettings(db).platformDocs || {}), [p.id]: url }; svc.setSettings(db, { platformDocs: docs }); openPlatform(p.id, url); return true; });
+  ipcMain.handle('sys:apiDelist', (_, taskId) => apiDelist(Number(taskId)));
+  ipcMain.handle('sys:apiListInfo', (_, ch, itemId) => apiListInfo(Number(ch), Number(itemId)));
+  ipcMain.handle('sys:apiList', (_, ch, o) => apiList(Number(ch), o || {}));
+  ipcMain.handle('sys:apiRecordOrder', (_, ch, ref, itemId) => apiRecordOrder(Number(ch), String(ref), itemId ? Number(itemId) : null));
+  ipcMain.handle('sys:apiRequestSku', (_, rowId) => apiRequestSku(Number(rowId)));
+  ipcMain.handle('sys:apiTest', async (_, ch) => { const p = platOf(ch); const api = apiFor(p); if (!api) throw new Error('Nejdřív ulož API klíč.'); const me = await api.me(); return { username: me.username, currency: me.preferred_currency, vacation: !!me.vacation_mode }; });
   ipcMain.handle('sys:platformFind', (_, id, t) => findOnPlatform(id, t || {}));
   ipcMain.handle('sys:platformPrepare', (_, id, t) => prepareListing(id, t || {}));
   ipcMain.handle('sys:platformApiSave', (_, id, o) => savePlatformApi(id, o || {}));

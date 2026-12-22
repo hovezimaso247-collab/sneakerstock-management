@@ -20,19 +20,20 @@ async function render(m, st, extra, alive) {
     return `<div class="panel skup">
       <h2>${esc(c.name)} <small>${num(c.skus.length)}</small>${waiting ? ` <span class="pill bad">${num(waiting)} k nahlášení</span>` : ''}</h2>
       <p class="small muted" style="margin-top:-6px">${c.checked ? `Zkontrolováno ${num(c.checked.n)} SKU, naposledy ${when(c.checked.at)}.` : 'Zatím nezkontrolováno.'}
-        ${p.sellUrl ? `Stránka pro nový inzerát: <span class="mono">${esc(p.sellUrl)}</span>${p.sellClicks ? ` · otevírá se tlačítkem (naučeno ${p.sellClicks} ${p.sellClicks === 1 ? 'kliknutí' : 'kliknutí'})` : ''}` : '<b>Ještě nevím, kde se na platformě zakládá nový inzerát</b> (návod níže).'}</p>
+        ${p.viaApi ? 'Kontrola jde přes API (vyhledání v katalogu).' : p.sellUrl ? `Stránka pro nový inzerát: <span class="mono">${esc(p.sellUrl)}</span>${p.sellClicks ? ` · otevírá se tlačítkem (naučeno ${p.sellClicks} ${p.sellClicks === 1 ? 'kliknutí' : 'kliknutí'})` : ''}` : '<b>Ještě nevím, kde se na platformě zakládá nový inzerát</b> (návod níže).'}</p>
       <div class="row" style="flex-wrap:wrap;gap:8px;margin:8px 0">
         ${running ? `<span class="pill" data-prog="${c.id}">${p.checking ? `Kontroluji ${p.checking.done}/${p.checking.total} · chybí ${p.checking.missing}` : 'Spouštím…'}</span><button class="btn sm" data-stop="${c.id}">Zastavit</button>`
-          : `<button class="btn sm primary" data-check="${c.id}" ${p.sellUrl && p.session ? '' : 'disabled'}>${ic('sync')}Zkontrolovat SKU</button><button class="btn sm ghost" data-checkall="${c.id}" ${p.sellUrl && p.session ? '' : 'disabled'}>Znovu všechna</button>`}
+          : `<button class="btn sm primary" data-check="${c.id}" ${p.viaApi || (p.sellUrl && p.session) ? '' : 'disabled'}>${ic('sync')}Zkontrolovat SKU${p.viaApi ? ' (API)' : ''}</button><button class="btn sm ghost" data-checkall="${c.id}" ${p.viaApi || (p.sellUrl && p.session) ? '' : 'disabled'}>Znovu všechna</button>`}
         <button class="btn sm ghost" data-add="${c.id}">${ic('plus')}Přidat SKU ručně</button>
         ${c.skus.length ? `<button class="btn sm ghost" data-copy="${c.id}">Kopírovat seznam</button>` : ''}
         ${waiting ? `<button class="btn sm ghost" data-reqall="${c.id}">Označit vše jako požádáno</button>` : ''}
         <button class="btn sm ghost" data-url="${c.id}">Adresa nového inzerátu</button>
-        ${!p.session ? '<span class="small muted">Nejdřív se přihlas v Inzeráty → Platformy.</span>' : ''}
+        ${!p.session && !p.viaApi ? '<span class="small muted">Nejdřív se přihlas v Inzeráty → Platformy.</span>' : ''}
       </div>
       ${c.skus.length ? `<div class="list">${c.skus.map(s => `<div class="li">
           <span class="pill ${STATUS[s.status][0]}">${STATUS[s.status][1]}${s.status === 'requested' && s.requested_at ? ' ' + day(s.requested_at) : ''}</span>
           <span class="sp"><b class="mono">${esc(s.sku)}</b> ${esc(s.name || '')} <span class="muted small">${s.in_stock ? `· skladem ${num(s.in_stock)} ks` : '· už není skladem'}${s.source === 'manual' ? ' · přidáno ručně' : ''} · zjištěno ${day(s.found_at)}${s.note ? ' · ' + esc(s.note) : ''}</span></span>
+          ${s.status !== 'requested' && p.viaApi ? `<button class="btn sm primary" data-apireq="${s.id}" title="Pošle žádost o přidání SKU přes API">Požádat přes API</button>` : ''}
           ${s.status !== 'requested' ? `<button class="btn sm" data-req="${s.id}">Požádáno</button>` : `<button class="btn sm ghost" data-unreq="${s.id}">Zpět</button>`}
           <button class="btn sm ghost" data-done="${s.id}" title="Platforma SKU přidala, jde zalistovat">${ic('check')}Už jde</button></div>`).join('')}</div>`
         : '<p class="muted small">Žádné chybějící SKU.</p>'}
@@ -62,6 +63,7 @@ async function render(m, st, extra, alive) {
   $$('[data-check]', m).forEach(b => b.onclick = () => run(+b.dataset.check, false));
   $$('[data-checkall]', m).forEach(b => b.onclick = () => run(+b.dataset.checkall, true));
   $$('[data-stop]', m).forEach(b => b.onclick = async () => { await sys('skuCheckStop', +b.dataset.stop); toast('Zastavuji po aktuálním SKU'); });
+  $$('[data-apireq]', m).forEach(b => b.onclick = async () => { b.disabled = true; try { await sys('apiRequestSku', +b.dataset.apireq); toast('Žádost o přidání odeslána'); } catch (e) { toast(e.message || String(e), true); } after(); });
   $$('[data-req]', m).forEach(b => b.onclick = async () => { await call('setPlatformSku', +b.dataset.req, { status: 'requested' }); after(); });
   $$('[data-unreq]', m).forEach(b => b.onclick = async () => { await call('setPlatformSku', +b.dataset.unreq, { status: 'missing' }); after(); });
   $$('[data-done]', m).forEach(b => b.onclick = async () => { await call('setPlatformSku', +b.dataset.done, { status: 'done' }); toast('Odebráno ze seznamu'); after(); });
