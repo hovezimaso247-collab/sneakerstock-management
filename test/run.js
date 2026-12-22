@@ -567,6 +567,16 @@ const throwsMsg = (fn, re) => assert.throws(fn, (e) => re.test(e.message));
     new Function('return ' + PL.findRowJs({ ext_id: 'L1', name: 'x', size: '42' }));
     ok('ruční párování (zapamatuje se), ID inzerátu u úkolů po prodeji, rychlé označení v Chybí zalistovat');
   }
+  // ---- 2.5.1: one purchase date for many pieces ----
+  {
+    const dz = new Db(':memory:'); S._seed(dz);
+    const z = S.addItems(dz, { sku: 'DD1391-100', name: 'Panda', lines: [{ size: '42', qty: 3, purchase_price: '2000' }] });
+    assert.equal(S.setItemsFields(dz, z.slice(0, 2), { bought_at: '2026-11-03' }), 2);
+    assert.deepEqual(z.map(id => S.getItem(dz, id).bought_at), ['2026-11-03', '2026-11-03', null]);
+    S.setItemsFields(dz, [z[0]], { bought_at: '' }); assert.equal(S.getItem(dz, z[0]).bought_at, null);
+    assert.throws(() => S.setItemsFields(dz, [z[0]], { bought_at: '31.13.2026' }));
+    ok('hromadně stejné datum nákupu');
+  }
   // ---- picture search helpers (StockX, 360°, GOAT) ----
   {
     const X = require('../lib/stockx');

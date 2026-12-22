@@ -166,6 +166,7 @@ function editDialog(list, done) {
     <div class="form" style="grid-template-columns:220px 1fr;align-items:center">
       ${row('location', 'Umístění ve skladu', '<input type="text" name="location" placeholder="např. regál B3">')}
       ${row('purchase_price', 'Nákupní cena (Kč)', '<input type="text" name="purchase_price" inputmode="decimal">')}
+      ${row('bought_at', 'Datum nákupu', `<input type="date" name="bought_at" value="${C.isoDay()}"><span class="small muted" style="display:block;margin-top:4px">Prázdné pole datum nákupu smaže.</span>`)}
       ${row('supplier', 'Dodavatel', '<input type="text" name="supplier" list="dl-suppliers">')}
       ${row('note', 'Poznámka', '<input type="text" name="note">')}
     </div>
