@@ -696,6 +696,25 @@ const throwsMsg = (fn, re) => assert.throws(fn, (e) => re.test(e.message));
     assert.ok(Math.abs(S.invGoals(dp).find(g => g.id === gm).targetCzk - 10000) < 1); // 400 € at the latest rate 25
     ok('objednávky, investice (ETF, krypto, historie v Kč, Trading 212, cíle investic), štítky Zásilkovny a cíle (Kč i €)');
   })();
+  // ---- 3.0: notebook ----
+  {
+    const dn = new Db(':memory:'); S._seed(dn);
+    const a = S.saveNote(dn, { body: 'Nákup\n☐ krabice\n☑ páska\nnezapomenout toner' }).id;
+    const b = S.saveNote(dn, { body: 'Nápady na Vánoce', folder: 'Osobní' }).id;
+    S.saveNote(dn, { body: '' }); // empty note
+    let L = S.listNotes(dn); assert.equal(L.length, 3); const na = L.find(n => n.id === a); assert.equal(na.title, 'Nákup'); assert.deepEqual(na.tasks, { open: 1, done: 1 }); assert.ok(na.preview.includes('krabice'));
+    S.pinNote(dn, b, true); assert.equal(S.listNotes(dn)[0].id, b);
+    assert.equal(S.listNotes(dn, { folder: 'Osobní' }).length, 1); assert.equal(S.listNotes(dn, { folder: '__none' }).length, 2); assert.equal(S.listNotes(dn, { q: 'toner' })[0].id, a);
+    S.addNoteFolder(dn, 'Práce'); let F = S.noteFolders(dn); assert.deepEqual(F.folders.map(f => [f.name, f.count]), [['Osobní', 1], ['Práce', 0]]); assert.equal(F.all, 3);
+    S.moveNote(dn, a, 'Práce'); S.renameNoteFolder(dn, 'Práce', 'Byznys'); assert.equal(S.getNote(dn, a).folder, 'Byznys');
+    S.deleteNoteFolder(dn, 'Byznys'); assert.equal(S.getNote(dn, a).folder, null);
+    S.deleteNote(dn, a); assert.equal(S.listNotes(dn).length, 2); assert.equal(S.listNotes(dn, { trash: true })[0].id, a); assert.equal(S.noteFolders(dn).trash, 1);
+    S.restoreNote(dn, a); assert.equal(S.listNotes(dn).length, 3);
+    const empty = S.listNotes(dn).find(n => n.title === 'Nová poznámka').id; S.deleteNote(dn, empty); assert.ok(!S.getNote(dn, empty)); // an empty note just goes away
+    S.deleteNote(dn, a); dn.run("UPDATE notes SET deleted_at = '2020-01-01' WHERE id = ?", a); S.emptyNoteTrash(dn, { olderThanDays: 30 }); assert.ok(!S.getNote(dn, a));
+    const before = S.getNote(dn, b).updated_at; S.saveNote(dn, { id: b, body: 'Nápady na Vánoce' }); assert.equal(S.getNote(dn, b).updated_at, before); // unchanged text keeps its time
+    ok('zápisník: složky, připnuté, úkoly ☐/☑, hledání, nedávno smazané');
+  }
   // ---- 2.6.1: return to stock ----
   {
     const dt = new Db(':memory:'); S._seed(dt); const ch = S.listingChannels(dt)[0].id;

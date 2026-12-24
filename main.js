@@ -1082,7 +1082,8 @@ app.whenReady().then(() => {
   backupAfterUpdate(); serveFiles(); registerIpc(); createWindow(); applyLogin(); setupUpdates();
   if (process.argv.includes('--hidden')) ensureTray();
   setTimeout(tick, 20000); setInterval(tick, 3600000);
-  setTimeout(remindTick, 8000); setInterval(remindTick, 60000);
+  setTimeout(remindTick, 8000); try { svc.emptyNoteTrash(db, { olderThanDays: 30 }); } catch (_) {}
+  setInterval(remindTick, 60000);
   setTimeout(catalogTick, 60000); setInterval(catalogTick, 3600000);
 });
 app.on('activate', () => showWindow());
