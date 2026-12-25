@@ -15,7 +15,7 @@ const SOON = {
   catalog: 'Online katalog skladu pro zákazníky na soukromém odkazu, s filtrem velikostí, značek a hledáním. Aktualizuje se sám.',
 };
 const state = { page: 'dashboard', pages: {}, openBadge: 0, calBadge: 0, taskBadge: 0, skuBadge: 0 };
-window.App = { state, go, render, refresh: () => render(), updateBadge: () => updateBadge() };
+window.App = { state, go, render, page: () => state.page, refresh: () => render(), updateBadge: () => updateBadge() };
 
 function go(page, extra) { state.page = page; state.extra = extra || null; render(); $('#main').scrollTop = 0; }
 function renderNav() {

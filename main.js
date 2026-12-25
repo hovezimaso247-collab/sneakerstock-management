@@ -655,6 +655,31 @@ async function labelRefetch(id) { const l = db.get('SELECT * FROM ship_labels WH
 async function labelCancel(id) { const l = db.get('SELECT * FROM ship_labels WHERE id = ?', id); if (!l || !l.packet_id) throw new Error('Štítek nemá číslo zásilky.'); const k = packetaKey(); if (!k) throw new Error('Chybí API heslo Zásilkovny.');
   const r = await net.fetch(PK.URL, { method: 'POST', headers: { 'Content-Type': 'application/xml; charset=utf-8' }, body: `<cancelPacket>${PK.tag('apiPassword', k)}${PK.tag('packetId', l.packet_id)}</cancelPacket>` }); const out = PK.parse(await r.text());
   if (!out.ok) throw new Error(`Zásilkovna zásilku nezrušila: ${out.error}`); db.run("UPDATE ship_labels SET status = 'cancelled' WHERE id = ?", id); return true; }
+// ---- Claude inside the app: the person's own Anthropic API key, kept encrypted; the chat lives in memory for this run ----
+const AS = require('./lib/assistant');
+let asMessages = [];
+function asConf() { const c = svc.getSettings(db).assistant || {}; return { connected: !!c.keyEnc, hint: c.hint || '', model: c.model || AS.MODELS[0][0], models: AS.MODELS }; }
+function asKey() { const c = svc.getSettings(db).assistant || {}; if (!c.keyEnc) return null; try { return safeStorage.decryptString(Buffer.from(c.keyEnc, 'base64')); } catch (_) { return null; } }
+function asSave({ key, model, remove }) {
+  const c = { ...(svc.getSettings(db).assistant || {}) };
+  if (remove) { delete c.keyEnc; delete c.hint; }
+  if (key) { key = String(key).trim(); if (!/^sk-ant-/.test(key)) throw new Error('Klíč Anthropic začíná sk-ant-. Zkopíruj ho celý z console.anthropic.com.'); if (!safeStorage.isEncryptionAvailable()) throw new Error('Windows teď neumí klíč bezpečně uložit.'); c.keyEnc = safeStorage.encryptString(key).toString('base64'); c.hint = '…' + key.slice(-4); }
+  if (model && AS.MODELS.some(m => m[0] === model)) c.model = model;
+  svc.setSettings(db, { assistant: c }); return asConf();
+}
+async function asAsk(text, page) {
+  const key = asKey(); if (!key) throw new Error('Nejdřív vlož API klíč Anthropic (ozubené kolečko v okně asistenta).');
+  text = String(text || '').trim().slice(0, 8000); if (!text) throw new Error('Napiš otázku.');
+  asMessages.push({ role: 'user', content: text });
+  try {
+    const r = await AS.chat({ key, model: asConf().model, messages: asMessages, page, svc, db, fetchFn: (u, o) => net.fetch(u, o), onTool: (label) => send('assistant:tool', { label }) });
+    asMessages = r.messages.slice(-40);
+    // never start the kept history with a bare tool result
+    while (asMessages.length && !(asMessages[0].role === 'user' && typeof asMessages[0].content === 'string')) asMessages.shift();
+    if (r.actions.length) send('data:changed', { what: 'all' });
+    return { text: r.text, actions: r.actions };
+  } catch (e) { asMessages.pop(); throw e; }
+}
 async function platformStatus() {
   const out = [];
   for (const c of svc.listingChannels(db)) {
@@ -907,7 +932,7 @@ function registerIpc() {
     try {
       let r = svc[method](db, ...args);
       // encrypted keys never leave the main process
-      if (r && typeof r === 'object' && (method === 'getSettings' || method === 'setSettings')) { r = { ...r }; delete r.platformApi; delete r.labels; delete r.t212; delete r.t212Summary; if (r.cloudflare) { r.cloudflare = { ...r.cloudflare }; delete r.cloudflare.tokenEnc; } }
+      if (r && typeof r === 'object' && (method === 'getSettings' || method === 'setSettings')) { r = { ...r }; delete r.platformApi; delete r.labels; delete r.t212; delete r.t212Summary; delete r.assistant; if (r.cloudflare) { r.cloudflare = { ...r.cloudflare }; delete r.cloudflare.tokenEnc; } }
       for (const n of svc.drainNotices()) notify(n.title, n.body, n.nav);
       return r;
     } catch (e) {
@@ -943,6 +968,10 @@ function registerIpc() {
   // the API docs may live outside the platform's own pages: open them in the platform's window (its sign-in is there)
   ipcMain.handle('sys:platformDocs', (_, id, url) => { const p = platOf(id); url = String(url || '').trim(); if (!/^https:\/\//i.test(url)) throw new Error('Adresa musí začínat https://');
     const docs = { ...(svc.getSettings(db).platformDocs || {}), [p.id]: url }; svc.setSettings(db, { platformDocs: docs }); openPlatform(p.id, url); return true; });
+  ipcMain.handle('sys:asConf', () => asConf());
+  ipcMain.handle('sys:asSave', (_, o) => asSave(o || {}));
+  ipcMain.handle('sys:asAsk', (_, text, page) => asAsk(text, page));
+  ipcMain.handle('sys:asReset', () => { asMessages = []; return true; });
   ipcMain.handle('sys:invRefresh', () => invRefresh());
   ipcMain.handle('sys:invSearch', (_, q) => invSearch(String(q || '')));
   ipcMain.handle('sys:invChart', (_, id, range) => invChart(Number(id), String(range || '3M')));

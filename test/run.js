@@ -830,5 +830,21 @@ const throwsMsg = (fn, re) => assert.throws(fn, (e) => re.test(e.message));
   // ---- colours of rows ----
   { const X = require('../lib/xlsx'); assert.equal(X.colorName('#FF0000'), 'red'); assert.equal(X.colorName('#FFC000'), 'orange'); assert.equal(X.colorName('#A9D18E'), 'green'); assert.equal(X.colorName('#FFFFFF'), null);
     ok('barvy řádků: červená, oranžová, zelená, bílá se ignoruje'); }
+  // ---- Claude assistant: tools on real data, tool loop against a fake Anthropic API ----
+  { const svc = S; const A = require('../lib/assistant'); const db = new Db(':memory:'); svc._seed(db); const ch = svc.listingChannels(db)[0].id;
+    const ids = svc.addItems(db, { sku: 'DD1391-100', name: 'Dunk Panda', lines: [{ size: '42', qty: 2, purchase_price: '2000' }] }); svc.sellItem(db, { item_id: ids[0], channel_id: ch, price: '3000', date: C.isoDay() });
+    const sk = A.run(svc, db, 'hledat_sklad', { q: 'panda' }); assert.equal(sk.pocet, 1); assert.equal(sk.kusy[0].nakup_kc, 2000);
+    const pr = A.run(svc, db, 'hledat_prodeje', {}); assert.equal(pr.soucty.zisk_kc, 1000);
+    let calls = 0, sent = [];
+    const fake = async (url, o) => { const b = JSON.parse(o.body); sent.push(b); assert.equal(o.headers['x-api-key'], 'sk-ant-test'); calls++;
+      if (calls === 1) return { ok: true, status: 200, text: async () => JSON.stringify({ stop_reason: 'tool_use', content: [{ type: 'text', text: 'Podívám se.' }, { type: 'tool_use', id: 't1', name: 'hledat_prodeje', input: {} }, { type: 'tool_use', id: 't2', name: 'pridat_pripominku', input: { title: 'Poslat Pandy', date: '2027-01-05' } }] }) };
+      const last = b.messages[b.messages.length - 1]; assert.equal(last.role, 'user'); assert.equal(last.content[0].tool_use_id, 't1'); assert.ok(last.content[0].content.includes('"zisk_kc":1000'));
+      return { ok: true, status: 200, text: async () => JSON.stringify({ stop_reason: 'end_turn', content: [{ type: 'text', text: 'Zisk je **1 000 Kč**.' }] }) }; };
+    const tools = []; const r = await A.chat({ key: 'sk-ant-test', model: 'claude-sonnet-5-5', messages: [{ role: 'user', content: 'Jaký mám zisk?' }], page: 'Přehled', svc, db, fetchFn: fake, onTool: (l) => tools.push(l) });
+    assert.equal(r.text, 'Zisk je **1 000 Kč**.'); assert.equal(calls, 2); assert.equal(sent[0].model, 'claude-sonnet-5-5'); assert.ok(sent[0].system.includes('Přehled'));
+    assert.deepEqual(r.actions.length, 1); assert.equal(svc.listReminders(db, { from: '2027-01-01', to: '2027-01-31' }).length, 1); assert.equal(tools.length, 2);
+    const bad = async () => ({ ok: false, status: 401, text: async () => '{"error":{"message":"invalid x-api-key"}}' });
+    await assert.rejects(A.chat({ key: 'x', messages: [{ role: 'user', content: 'a' }], svc, db, fetchFn: bad }), /odmítl API klíč/);
+    ok('asistent Claude: nástroje nad daty, smyčka s nástroji, připomínka, špatný klíč'); }
   console.log(`\nVšechny testy importu prošly`);
 })().catch(e => { console.error(e); process.exit(1); });

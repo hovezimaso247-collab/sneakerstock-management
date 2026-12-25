@@ -2,7 +2,7 @@
 
 Desktopová aplikace pro Windows na sklad, nákupy, prodeje a vratky sneakers a streetwearu.
 
-**Verze 3.0** obsahuje:
+**Verze 3.1** obsahuje:
 - **Sklady:** hlavní, vlastní a externí, s provizí nebo pevnou částkou pro vlastníka, archivací a historií přesunů. Příjem zboží: kontrolované kusy se odklikávají a hned přesouvají do hlavního skladu.
 - **Sklad zboží:** filtry, hledání a hromadné akce (sklad, stav zboží, zalistování, status, umístění, cena, smazání). U každého kusu jde označit, na kterých platformách je zalistovaný, a aplikace ukáže, kde ještě chybí. Automaticky dohledané obrázky se ukládají jen s bílým pozadím a obrázky s tmavým pozadím jde najít a odebrat. Obrázky bot se samy otočí špičkou doprava. Stav zboží jde kombinovat (Krabice bez víka, B-grade, Oranžová krabice, Refurbished). Produkty mají fotky, které aplikace umí sama dohledat podle SKU na StockX (i ze 360° obrázku) a jako záloha na GOAT.
 - **Nákupy:** nákup rovnou vytvoří kusy ve vybraném skladu a můžeš k němu přiložit doklad a sledovací číslo zásilky.
@@ -47,3 +47,7 @@ rsync -a ~/Downloads/"sneakerstock-management N"/ ~/Downloads/sneakerstock-manag
 ```
 
 Pak dej v GitHub Desktop **Commit** a **Push**. Každý zip má vyšší číslo verze v `package.json`, podle toho aplikace pozná, že má aktualizovat.
+
+## Asistent Claude (3.1)
+Tlačítko ✦ vpravo dole (nebo Ctrl+K) otevře chat s Claudem. Claude vidí do dat aplikace (sklad, prodeje, statistiky, vratky, inzeráty, kalendář, investice, cíle, zápisník), radí, jak co v aplikaci udělat, a na požádání přidá připomínku nebo poznámku. Nic jiného sám nemění.
+Potřebuje vlastní API klíč z console.anthropic.com (platí se podle použití). Klíč se ukládá zašifrovaně ve Windows. Otázky a potřebná data se posílají ke zpracování společnosti Anthropic.
