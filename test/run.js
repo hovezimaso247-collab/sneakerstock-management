@@ -846,5 +846,9 @@ const throwsMsg = (fn, re) => assert.throws(fn, (e) => re.test(e.message));
     const bad = async () => ({ ok: false, status: 401, text: async () => '{"error":{"message":"invalid x-api-key"}}' });
     await assert.rejects(A.chat({ key: 'x', messages: [{ role: 'user', content: 'a' }], svc, db, fetchFn: bad }), /odmítl API klíč/);
     ok('asistent Claude: nástroje nad daty, smyčka s nástroji, připomínka, špatný klíč'); }
+  { const db = new Db(':memory:'); S._seed(db); const ch = S.listingChannels(db)[0].id; const ids = S.addItems(db, { sku: 'X1', name: 'Test', lines: [{ size: '42', qty: 1, purchase_price: '1000' }] });
+    const sid = S.sellItem(db, { item_id: ids[0], channel_id: ch, price: '2000', date: C.isoDay() }).id || S.listSales(db, {}).rows[0].id;
+    assert.equal(S.getSale(db, sid).packed, 0); S.setSalePacked(db, sid, true); assert.equal(S.getSale(db, sid).packed, 1);
+    S.updateSale(db, sid, { packed: false }); assert.equal(S.getSale(db, sid).packed, 0); ok('prodej: zaškrtnutí Zabaleno'); }
   console.log(`\nVšechny testy importu prošly`);
 })().catch(e => { console.error(e); process.exit(1); });

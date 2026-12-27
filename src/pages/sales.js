@@ -86,7 +86,7 @@ async function saleDialog(id, done) {
       ${app ? '' : `<label class="f">Název<input type="text" name="name" value="${esc(s.name || '')}"></label><label class="f">SKU<input type="text" name="sku" value="${esc(s.sku || '')}"></label><label class="f">Velikost<input type="text" name="size" list="dl-sizes" value="${esc(s.size || '')}"></label>
         <label class="f">Značka<input type="text" name="brand" list="dl-brands" value="${esc(s.brand || '')}"></label><label class="f">Nákupní cena (Kč)<input type="text" name="purchase_price" value="${esc(moneyIn(s.purchase_price))}"></label><span></span>`}
       ${moneyFields(s)}<label class="f wide">Poznámka<input type="text" name="note" value="${esc(s.note || '')}"></label>
-      ${paidToField(s)}${trackingFields(s)}<label class="check wide"><input type="checkbox" name="received" ${s.received ? 'checked' : ''}> Peníze od platformy / kupce jsou přijaté</label></div>
+      ${paidToField(s)}${trackingFields(s)}<label class="check wide"><input type="checkbox" name="packed" ${s.packed ? 'checked' : ''}> Zabaleno</label><label class="check wide"><input type="checkbox" name="received" ${s.received ? 'checked' : ''}> Peníze od platformy / kupce jsou přijaté</label></div>
     <div class="preview" data-preview></div>
     <h3 class="sec">Fotky <span class="muted" style="text-transform:none;letter-spacing:0;font-weight:500">např. zabalený balík, štítek, stav páru před odesláním</span></h3>
     <div class="photos" data-sphotos></div>
@@ -157,7 +157,6 @@ async function render(m, st, extra, alive) {
     <div class="kpis">
       <div class="kpi"><span>Tržby</span><b>${kc0(t.revenue)}</b><em>po odečtení vrácených částek</em></div>
       <div class="kpi lead"><span>Čistý zisk</span><b>${kc0(t.profit)}</b><em>${t.noPurchase ? `${num(t.noPurchase)} prodejů bez nákupní ceny se nepočítá` : 'po poplatcích, dopravě a vratkách'}</em></div>
-      <div class="kpi"><span>Marže</span><b>${pct(t.margin)}</b><em>zisk / tržby</em></div>
       <div class="kpi"><span>Poplatky a doprava</span><b>${kc0(t.fees)}</b></div>
       <div class="kpi"><span>Čeká na peníze</span><b>${kc0(t.receivedDue)}</b><em>${t.receivedDueCount ? `${num(t.receivedDueCount)} prodejů ještě nezaplaceno` : 'vše přijato'}</em></div>
       <div class="kpi"><span>K vyplacení vlastníkům</span><b>${kc0(U2.totals.payoutDue)}</b><em>${owe.size ? [...owe].map(([k, v]) => `${esc(k)}: ${kc(v)}`).join(' · ') : 'vše vyplaceno'}</em></div>
@@ -170,11 +169,12 @@ async function render(m, st, extra, alive) {
       <input type="search" id="f-q" placeholder="Název, SKU, objednávka…" value="${esc(st.q || '')}">
       ${st.unpaid && L.rows.length ? `<button class="btn sm" id="payall">${ic('check')}Označit zobrazené jako vyplacené</button>` : ''}</div>
     ${st.sel.size ? `<div class="selbar">Vybráno ${st.sel.size} prodejů · ${kc(L.rows.filter(x => st.sel.has(x.id)).reduce((a, x) => a + x.fin.revenue, 0))}<span class="sp"></span><button class="btn sm" data-sbulk="paidto">Kam šly peníze…</button><button class="btn sm" data-sbulk="delete">${ic('trash')}Smazat</button><button class="btn sm" data-sbulk="clear">Zrušit výběr</button></div>` : ''}
-    ${L.rows.length ? `<div class="tablewrap"><table class="t"><thead><tr><th class="cb"><input type="checkbox" id="sall" ${st.sel.size && st.sel.size === L.rows.length ? 'checked' : ''}></th><th>Datum</th><th>Produkt</th><th>Vel.</th><th>Kanál</th><th>Sklad</th><th class="n">Cena</th><th class="n">Nákup</th><th class="n">Zisk</th><th class="n">Marže</th><th>Odesláno</th><th></th></tr></thead><tbody>
+    ${L.rows.length ? `<div class="tablewrap"><table class="t"><thead><tr><th class="cb"><input type="checkbox" id="sall" ${st.sel.size && st.sel.size === L.rows.length ? 'checked' : ''}></th><th>Datum</th><th>Produkt</th><th>Vel.</th><th>Kanál</th><th>Sklad</th><th class="n">Cena</th><th class="n">Nákup</th><th class="n">Zisk</th><th>Zabaleno</th><th>Odesláno</th><th></th></tr></thead><tbody>
       ${L.rows.map(s => `<tr class="click ${st.sel.has(s.id) ? 'sel' : ''}" data-id="${s.id}"><td class="cb"><input type="checkbox" data-scb="${s.id}" ${st.sel.has(s.id) ? 'checked' : ''}></td><td class="small">${C.fmtDate(s.date)}${s.order_no ? `<br><span class="muted">${esc(s.order_no)}</span>` : ''}${s.photo_count ? `<br><span class="muted" title="Fotky u prodeje">${ic('img').replace('<svg', '<svg width="12" height="12"')} ${s.photo_count}</span>` : ''}${s.tracking_no ? `<br>${trackLink(s.tracking_no, s.carrier)}` : ''}</td><td>${prodCell(s)}</td><td><b>${esc(s.size || '')}</b></td>
         <td>${esc(s.channel_name || '–')}</td><td class="small">${esc(s.warehouse_name || C.SOURCES[s.source])}</td>
         <td class="n">${kc(s.fin.revenue)}${s.currency !== 'CZK' ? `<br><span class="muted small">${kc(s.price, s.currency)}</span>` : ''}</td>
-        <td class="n">${s.fin.commission != null ? `<span class="muted small">provize</span><br>${kc(s.fin.commission)}` : kc(s.fin.purchase)}</td><td class="n"><b>${signKc(s.fin.profit)}</b></td><td class="n">${pct(s.fin.margin)}</td>
+        <td class="n">${s.fin.commission != null ? `<span class="muted small">provize</span><br>${kc(s.fin.commission)}` : kc(s.fin.purchase)}</td><td class="n"><b>${signKc(s.fin.profit)}</b></td>
+        <td class="cb" title="${s.packed ? 'Zabaleno' : 'Ještě nezabaleno'}"><input type="checkbox" data-pack="${s.id}" ${s.packed ? 'checked' : ''}></td>
         <td class="cb" title="${s.ship_status === 'ceka' ? 'Čeká na odeslání' : C.SHIP[s.ship_status]}"><input type="checkbox" data-ship="${s.id}" ${s.ship_status !== 'ceka' ? 'checked' : ''}></td>
         <td>${s.fin.returned ? '<span class="pill warn">Vráceno</span> ' : ''}${s.wh_kind === 'external' && s.fin.payout > 0 ? (s.payout_paid ? '<span class="pill ok">Vyplaceno</span>' : '<span class="pill bad">Nevyplaceno</span>') : ''}${!s.fin.returned && s.received === 0 ? ' <span class="pill bad">Nezaplaceno</span>' : ''}${!s.fin.returned && s.received === 1 ? ' <span class="pill ok">Zaplaceno</span>' : ''}${s.paid_to ? `<br><span class="small muted">→ ${esc(s.paid_to)}</span>` : ''}</td></tr>`).join('')}
       </tbody></table></div>` : `<div class="panel empty"><h3>Žádné prodeje</h3><p>Prodej se uloží tlačítkem Prodat u kusu ve Skladu. V tomhle období a s těmito filtry nic není.</p></div>`}`;
@@ -186,6 +186,7 @@ async function render(m, st, extra, alive) {
   $('#manual', m).onclick = () => manualDialog(rerender);
   $('#tostock', m).onclick = () => window.App.go('stock');
   const pa = $('#payall', m); if (pa) pa.onclick = async () => { const list = L.rows.filter(s => !s.payout_paid).map(s => s.id); if (await confirmBox('Označit jako vyplacené?', `${list.length} prodejů za ${kc(L.rows.reduce((a, s) => a + s.fin.payout, 0))}.`, { ok: 'Vyplaceno' })) { await call('setPayoutPaid', list, true); rerender(); } };
+  $$('[data-pack]', m).forEach(cb => { cb.onclick = (e) => e.stopPropagation(); cb.onchange = async () => { try { await call('setSalePacked', +cb.dataset.pack, cb.checked); toast(cb.checked ? 'Označeno jako zabalené' : 'Označeno jako nezabalené'); } catch (_) { cb.checked = !cb.checked; } }; });
   $$('[data-ship]', m).forEach(cb => { cb.onclick = (e) => e.stopPropagation(); cb.onchange = async () => { try { await call('setSaleShipped', +cb.dataset.ship, cb.checked); toast(cb.checked ? 'Označeno jako odeslané' : 'Čeká na odeslání'); } catch (_) { cb.checked = !cb.checked; } }; });
   $$('tr[data-id]', m).forEach(tr => tr.onclick = (e) => { if (e.target.closest('input,a')) return; saleDialog(+tr.dataset.id, rerender); });
   const sall = $('#sall', m); if (sall) sall.onchange = () => { if (sall.checked) L.rows.forEach(x => st.sel.add(x.id)); else st.sel.clear(); rerender(); };
