@@ -5,7 +5,8 @@ const { sys, paidToField, trackingFields, trackLink, kc0, signKc0, C, api, $, $$
 
 // ---------- money form shared by "sell" and "sale detail" ----------
 const moneyFields = (s = {}) => `
-  <label class="f">Platforma / kanál <b>*</b><select name="channel_id">${chOptions(s.channel_id, 'Vyber…')}</select></label>
+  <label class="f">Platforma / kanál <b>*</b><select name="channel_id" data-chpick>${chOptions(s.channel_id, 'Vyber…')}<option value="new">✏️ Jiný odběratel…</option></select></label>
+  <label class="f" data-chnew hidden>Odběratel <b>*</b><input type="text" name="channel_new" placeholder="např. Vinted, kamarád Petr, Instagram…" maxlength="80"></label>
   <label class="f">Datum prodeje<input type="date" name="date" value="${esc(s.date || C.isoDay())}"></label>
   <label class="f">Číslo objednávky<input type="text" name="order_no" value="${esc(s.order_no || '')}"></label>
   <label class="f">Měna<select name="currency">${opts(C.CURRENCIES.map(c => [c, c]), s.currency || 'CZK')}</select></label>
@@ -197,3 +198,10 @@ async function render(m, st, extra, alive) {
 window.Pages.sales = { render };
 Object.assign(window.Dialogs, { sell: sellDialog, sale: saleDialog, manualSale: manualDialog });
 })();
+
+// typing a buyer by hand: choosing ✏️ shows the text field, and the new name appears in the list next time
+document.addEventListener('change', (e) => {
+  const sel = e.target.closest && e.target.closest('select[data-chpick]'); if (!sel) return;
+  const box = sel.closest('.modal') && sel.closest('.modal').querySelector('[data-chnew]'); if (!box) return;
+  box.hidden = sel.value !== 'new'; const inp = box.querySelector('input'); if (sel.value === 'new') inp.focus(); else inp.value = '';
+});

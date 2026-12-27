@@ -850,5 +850,11 @@ const throwsMsg = (fn, re) => assert.throws(fn, (e) => re.test(e.message));
     const sid = S.sellItem(db, { item_id: ids[0], channel_id: ch, price: '2000', date: C.isoDay() }).id || S.listSales(db, {}).rows[0].id;
     assert.equal(S.getSale(db, sid).packed, 0); S.setSalePacked(db, sid, true); assert.equal(S.getSale(db, sid).packed, 1);
     S.updateSale(db, sid, { packed: false }); assert.equal(S.getSale(db, sid).packed, 0); ok('prodej: zaškrtnutí Zabaleno'); }
+  { const db = new Db(':memory:'); S._seed(db); const ids = S.addItems(db, { sku: 'X2', name: 'Test', lines: [{ size: '42', qty: 2, purchase_price: '1000' }] });
+    S.sellItem(db, { item_id: ids[0], channel_id: 'new', channel_new: 'Kamarád Petr', price: '2000', date: C.isoDay() });
+    S.sellItem(db, { item_id: ids[1], channel_id: 'new', channel_new: 'kamarád petr', price: '2100', date: C.isoDay() });
+    const rows = S.listSales(db, {}).rows; assert.ok(rows.every(r => r.channel_name === 'Kamarád Petr')); assert.equal(S.listChannels(db).filter(c => /petr/i.test(c.name)).length, 1);
+    assert.throws(() => S.addManualSale(db, { name: 'Y', channel_id: 'new', channel_new: '', price: '100', date: C.isoDay() }), /odběratele/);
+    ok('prodej: ručně napsaný odběratel se uloží a příště se nabídne'); }
   console.log(`\nVšechny testy importu prošly`);
 })().catch(e => { console.error(e); process.exit(1); });
