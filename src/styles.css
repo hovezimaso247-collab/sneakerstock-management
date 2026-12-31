@@ -384,3 +384,10 @@ button.pill.tg:hover { filter: brightness(1.25); }
 .asst-in textarea { flex: 1; resize: none; min-height: 36px; max-height: 140px; font: inherit; font-size: 13.5px; }
 .dots i { display: inline-block; width: 6px; height: 6px; margin-right: 3px; border-radius: 50%; background: var(--muted); animation: asdot 1s infinite; } .dots i:nth-child(2) { animation-delay: .15s; } .dots i:nth-child(3) { animation-delay: .3s; }
 @keyframes asdot { 0%, 80%, 100% { opacity: .25 } 40% { opacity: 1 } }
+
+/* synchronisation */
+.warn { color: #ffb468; }
+.kv { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-top: 10px; }
+.kv > div { background: var(--surface2); border-radius: 10px; padding: 10px 12px; } .kv span { display: block; font-size: 12px; color: var(--muted); margin-bottom: 4px; } .kv b { font-weight: 600; font-size: 14px; overflow-wrap: anywhere; }
+.sync-bar { position: fixed; top: 0; left: 0; right: 0; z-index: 45; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 10px 18px; font-size: 13.5px; box-shadow: 0 4px 16px rgba(0,0,0,.3); }
+.sync-bar .sp { flex: 1; } .sync-bar.warn { background: #4a3413; color: #ffe2bd; } .sync-bar.bad { background: #4a1820; color: #ffd6dc; }

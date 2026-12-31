@@ -856,5 +856,36 @@ const throwsMsg = (fn, re) => assert.throws(fn, (e) => re.test(e.message));
     const rows = S.listSales(db, {}).rows; assert.ok(rows.every(r => r.channel_name === 'Kamarád Petr')); assert.equal(S.listChannels(db).filter(c => /petr/i.test(c.name)).length, 1);
     assert.throws(() => S.addManualSale(db, { name: 'Y', channel_id: 'new', channel_new: '', price: '100', date: C.isoDay() }), /odběratele/);
     ok('prodej: ručně napsaný odběratel se uloží a příště se nabídne'); }
+  // ---- synchronisation between computers ----
+  { const Y = require('../lib/sync'); const fs = require('fs'), os = require('os'), path = require('path');
+    assert.equal(Y.tableOf('INSERT OR REPLACE INTO inv_prices (a) VALUES (1)'), 'inv_prices'); assert.equal(Y.tableOf('  UPDATE sales SET x=1'), 'sales'); assert.equal(Y.tableOf('DELETE FROM items WHERE id=1'), 'items');
+    assert.equal(Y.counts('UPDATE sales SET packed=1'), true); assert.equal(Y.counts('INSERT INTO activity (a) VALUES (1)'), false); assert.equal(Y.counts("INSERT INTO settings (key) VALUES ('x')"), false);
+    // decisions
+    assert.equal(Y.decide({ meta: {}, remote: null, dirty: false }), 'push');
+    assert.equal(Y.decide({ meta: { baseHash: 'a' }, remote: null, dirty: false }), 'none');
+    assert.equal(Y.decide({ meta: {}, remote: { hash: 'a' }, dirty: true }), 'first');
+    assert.equal(Y.decide({ meta: { baseHash: 'a' }, remote: { hash: 'a' }, dirty: true }), 'push');
+    assert.equal(Y.decide({ meta: { baseHash: 'a' }, remote: { hash: 'a' }, dirty: false }), 'none');
+    assert.equal(Y.decide({ meta: { baseHash: 'a' }, remote: { hash: 'b' }, dirty: false }), 'pull');
+    assert.equal(Y.decide({ meta: { baseHash: 'a' }, remote: { hash: 'b' }, dirty: true }), 'conflict');
+    assert.equal(Y.decide({ meta: { baseHash: 'a', unconfirmed: true, pushedRev: 5 }, remote: { hash: 'b', rev: 5 }, dirty: false }), 'conflict');
+    assert.equal(Y.decide({ meta: { baseHash: 'a', unconfirmed: true, pushedRev: 5 }, remote: { hash: 'b', rev: 6 }, dirty: false }), 'pull');
+    assert.equal(Y.decide({ meta: { baseHash: 'a' }, remote: { hash: 'b', schema: 99 }, dirty: false, schema: 50 }), 'newer-app');
+    // keys and machine preferences never leave the computer, and survive a pull
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sy-')); const f1 = path.join(tmp, 'a.db'); const a = new Db(f1); S._seed(a);
+    S.setSettings(a, { t212: { keyEnc: 'SECRET' }, assistant: { keyEnc: 'K' }, cloudflare: { project: 'p', tokenEnc: 'T' }, labels: { eshop: 'Milda', packetaEnc: 'P' }, openAtLogin: true, autoBackup: true });
+    const keep = Y.localPart(a); a.backupTo(path.join(tmp, 'out.db')); a.close();
+    const out = new Db(path.join(tmp, 'out.db')); Y.stripLocal(out); const so = S.getSettings(out);
+    assert.equal(so.t212, undefined); assert.equal(so.assistant, undefined); assert.equal(so.cloudflare.tokenEnc, undefined); assert.equal(so.cloudflare.project, 'p'); assert.equal(so.labels.packetaEnc, undefined); assert.equal(so.labels.eshop, 'Milda'); assert.equal(so.autoBackup, true);
+    Y.putLocalPart(out, keep); const sb = S.getSettings(out); assert.equal(sb.t212.keyEnc, 'SECRET'); assert.equal(sb.cloudflare.tokenEnc, 'T'); assert.equal(sb.cloudflare.project, 'p'); assert.equal(sb.labels.packetaEnc, 'P'); assert.equal(sb.openAtLogin, true); out.close();
+    // photos copied both ways, nothing overwritten
+    const d1 = path.join(tmp, 'p1'), d2 = path.join(tmp, 'p2'); fs.mkdirSync(d1); fs.mkdirSync(d2); fs.writeFileSync(path.join(d1, 'a.jpg'), 'A'); fs.writeFileSync(path.join(d2, 'b.jpg'), 'B'); fs.writeFileSync(path.join(d2, 'a.jpg'), 'keep');
+    assert.equal(await Y.mirror(d1, d2), 0); assert.equal(await Y.mirror(d2, d1), 1); assert.equal(fs.readFileSync(path.join(d1, 'b.jpg'), 'utf8'), 'B'); assert.equal(fs.readFileSync(path.join(d2, 'a.jpg'), 'utf8'), 'keep');
+    // the other computer is "open" only with a fresh heartbeat
+    const pc = path.join(tmp, 'pocitace'); fs.mkdirSync(pc); fs.writeFileSync(path.join(pc, 'x.json'), JSON.stringify({ id: 'x', name: 'Notebook', open: true, at: new Date().toISOString() })); fs.writeFileSync(path.join(pc, 'me.json'), JSON.stringify({ id: 'me', open: true, at: new Date().toISOString() }));
+    const ds = Y.devices(tmp, 'me'); assert.equal(ds.length, 1); assert.equal(ds[0].online, true); assert.equal(Y.devices(tmp, 'me', Date.now() + 600000)[0].online, false);
+    // a write hook only fires for real changes
+    const h = new Db(':memory:'); S._seed(h); const seen = []; h.onWrite = (q) => seen.push(Y.tableOf(q)); S.saveNote(h, { body: 'Ahoj' }); assert.ok(seen.includes('notes'));
+    fs.rmSync(tmp, { recursive: true, force: true }); ok('synchronizace: rozhodování, klíče zůstávají v počítači, fotky oběma směry, druhý počítač'); }
   console.log(`\nVšechny testy importu prošly`);
 })().catch(e => { console.error(e); process.exit(1); });

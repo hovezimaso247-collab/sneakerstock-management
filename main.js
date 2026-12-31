@@ -77,13 +77,13 @@ const settings = () => { try { return svc.getSettings(db); } catch (_) { return 
 function applyLogin() { try { app.setLoginItemSettings({ openAtLogin: !!settings().openAtLogin, args: ['--hidden'] }); } catch (e) { logError('login', e); } }
 
 // ---- database and backups ----
-function openDb() { db = new Db(path.join(dataDir(), 'data.db')); svc._seed(db); }
+function openDb() { db = new Db(path.join(dataDir(), 'data.db')); svc._seed(db); db.onWrite = (sql) => { if (!syQuiet && SY.counts(sql)) syncTouched(); }; }
 const stamp = () => { const d = new Date(), p = (n) => String(n).padStart(2, '0'); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}`; };
 function backup(kind = 'auto') {
   const f = path.join(backupDir(), `${kind}_${stamp()}.db`); if (fs.existsSync(f)) fs.unlinkSync(f);
   db.backupTo(f);
   // keep the last 14 automatic backups (and the last 5 of the other kinds)
-  for (const [k, keep] of [['auto', 14], ['aktualizace', 5], ['pred-obnovou', 5]]) {
+  for (const [k, keep] of [['auto', 14], ['aktualizace', 5], ['pred-obnovou', 5], ['pred-synchronizaci', 10], ['konflikt-tento-pocitac', 5]]) {
     const list = fs.readdirSync(backupDir()).filter(x => x.startsWith(k + '_') && x.endsWith('.db')).sort();
     for (const old of list.slice(0, Math.max(0, list.length - keep))) try { fs.unlinkSync(path.join(backupDir(), old)); } catch (_) {}
   }
@@ -115,7 +115,112 @@ function restoreFrom(file) {
   for (const ext of ['-wal', '-shm']) try { fs.unlinkSync(target + ext); } catch (_) {}
   fs.copyFileSync(file, target);
   openDb(); svc.addLog(db, 'zaloha', `Obnoveno ze zálohy ${path.basename(file)}`);
+  syncTouched(); // a restored backup goes to the other computer too
 }
+
+
+// ---- synchronisation with the other computer through a shared folder (lib/sync.js) ----
+const SY = require('./lib/sync');
+const { MIGRATIONS } = require('./lib/db');
+const syncFile = () => path.join(dataDir(), 'synchronizace.json');
+let syQuiet = 0; // > 0 while an automatic job writes data the other computer fetches by itself (Trading 212)
+let sy = null, syBusy = false, syTimer = null, syPushTimer = null, syStatus = { state: 'off' };
+function syMeta() {
+  if (!sy) { sy = SY.readJson(syncFile()) || {}; if (!sy.id) { sy.id = require('crypto').randomUUID(); sy.name = require('os').hostname(); syMetaSave(); } }
+  return sy;
+}
+function syMetaSave() { try { SY.writeAtomic(syncFile(), JSON.stringify(sy, null, 1)); } catch (e) { logError('sync-meta', e); } }
+const syDir = () => { const m = syMeta(); return m.folder ? path.join(m.folder, SY.SUBDIR) : null; };
+function syncTouched() { const m = syMeta(); if (!m.folder || !m.enabled) return; if (!m.dirty) { m.dirty = true; syMetaSave(); } clearTimeout(syPushTimer); syPushTimer = setTimeout(() => syncNow().catch(() => {}), 20000); }
+function syInfo() {
+  const m = syMeta(), dir = syDir();
+  let others = []; try { others = dir ? SY.devices(dir, m.id) : []; } catch (_) {}
+  return { enabled: !!m.enabled, folder: m.folder || '', name: m.name, dirty: !!m.dirty, lastAt: m.lastAt || null, lastWhat: m.lastWhat || '', ...syStatus, others };
+}
+function syEmit() { send('sync:status', syInfo()); }
+function syHeartbeat(open = true) {
+  const dir = syDir(); if (!dir || !syMeta().enabled) return;
+  try { const d = path.join(dir, 'pocitace'); fs.mkdirSync(d, { recursive: true }); SY.writeAtomic(path.join(d, syMeta().id + '.json'), JSON.stringify({ id: syMeta().id, name: syMeta().name, open, at: new Date().toISOString(), version: app.getVersion() })); } catch (_) {}
+}
+// sends this computer's data to the folder
+async function syPush(dir) {
+  const m = syMeta(); const tmp = path.join(app.getPath('temp'), `milda-sync-${process.pid}.db`); try { fs.unlinkSync(tmp); } catch (_) {}
+  db.backupTo(tmp); const t = new Db(tmp); try { SY.stripLocal(t); } finally { t.close(); }
+  for (const ext of ['-wal', '-shm']) try { fs.unlinkSync(tmp + ext); } catch (_) {}
+  const hash = await SY.hashFile(tmp);
+  for (const k of SY.FILE_DIRS) await SY.mirror(sub(k), path.join(dir, k));
+  SY.copyAtomic(tmp, path.join(dir, 'data.db')); try { fs.unlinkSync(tmp); } catch (_) {}
+  const prev = SY.readJson(path.join(dir, 'stav.json')) || {}; const rev = (prev.rev || 0) + 1;
+  SY.writeAtomic(path.join(dir, 'stav.json'), JSON.stringify({ rev, hash, at: new Date().toISOString(), device: m.id, deviceName: m.name, version: app.getVersion(), schema: MIGRATIONS.length }, null, 1));
+  Object.assign(m, { baseHash: hash, pushedRev: rev, dirty: false, unconfirmed: true, lastAt: new Date().toISOString(), lastWhat: 'Odesláno do složky' }); syMetaSave();
+}
+// takes the other computer's data from the folder (this computer's keys and preferences stay)
+async function syPull(dir, remote, why = 'pred-synchronizaci') {
+  const src = path.join(dir, 'data.db');
+  if (!fs.existsSync(src) || await SY.hashFile(src) !== remote.hash) return false; // the cloud is still copying it, next round
+  const tmp = path.join(app.getPath('temp'), `milda-pull-${process.pid}.db`); fs.copyFileSync(src, tmp);
+  const t = new Db(tmp); try { t.get('SELECT COUNT(*) AS n FROM products'); } finally { t.close(); }
+  for (const k of SY.FILE_DIRS) await SY.mirror(path.join(dir, k), sub(k));
+  const keep = SY.localPart(db); backup(why);
+  const target = path.join(dataDir(), 'data.db');
+  db.close(); db = null;
+  for (const ext of ['-wal', '-shm']) try { fs.unlinkSync(target + ext); } catch (_) {}
+  fs.copyFileSync(tmp, target); try { fs.unlinkSync(tmp); } catch (_) {}
+  openDb(); const w = db.onWrite; db.onWrite = null; try { SY.putLocalPart(db, keep); } finally { db.onWrite = w; }
+  const m = syMeta(); Object.assign(m, { baseHash: remote.hash, dirty: false, unconfirmed: false, lastAt: new Date().toISOString(), lastWhat: `Načteno z ${remote.deviceName || 'druhého počítače'}` }); syMetaSave();
+  svc.addLog(db, 'aplikace', `Synchronizace: načtena data z ${remote.deviceName || 'druhého počítače'}`);
+  send('data:changed', { what: 'all' }); return true;
+}
+async function syncNow(force) {
+  const m = syMeta(), dir = syDir(); if (!dir || !m.enabled || syBusy || !db) return syInfo();
+  syBusy = true; clearTimeout(syPushTimer);
+  try {
+    if (!fs.existsSync(m.folder)) { syStatus = { state: 'error', error: 'Složka pro synchronizaci není dostupná (odpojený disk nebo cloud?).' }; return syInfo(); }
+    fs.mkdirSync(dir, { recursive: true }); syHeartbeat(true);
+    const remote = SY.readJson(path.join(dir, 'stav.json'));
+    if (remote && m.unconfirmed && remote.hash === m.baseHash) { m.unconfirmed = false; syMetaSave(); }
+    const what = force || SY.decide({ meta: m, remote, dirty: m.dirty, schema: MIGRATIONS.length });
+    if (what === 'push') { await syPush(dir); syStatus = { state: 'ok' }; }
+    else if (what === 'pull') { syStatus = (await syPull(dir, remote)) ? { state: 'ok', pulled: true } : { state: 'waiting' }; }
+    else if (what === 'newer-app') syStatus = { state: 'newer-app', other: remote.deviceName, otherVersion: remote.version };
+    else if (what === 'first' || what === 'conflict') syStatus = { state: what, other: remote.deviceName, otherAt: remote.at };
+    else syStatus = { state: 'ok' };
+  } catch (e) { logError('sync', e); syStatus = { state: 'error', error: e.message || String(e) }; }
+  finally { syBusy = false; syEmit(); }
+  return syInfo();
+}
+// the person decides after a clash: 'mine' sends this computer's data, 'theirs' takes the folder's; the losing side is kept as a backup
+async function syResolve(which) {
+  const m = syMeta(), dir = syDir(); if (!dir) throw new Error('Synchronizace není zapnutá.');
+  const remote = SY.readJson(path.join(dir, 'stav.json'));
+  if (which === 'mine') {
+    if (remote && fs.existsSync(path.join(dir, 'data.db'))) try { fs.copyFileSync(path.join(dir, 'data.db'), path.join(backupDir(), `konflikt-${String(remote.deviceName || 'druhy').replace(/[^\w-]+/g, '_')}_${stamp()}.db`)); } catch (_) {}
+    m.baseHash = remote ? remote.hash : m.baseHash; m.unconfirmed = false; m.dirty = true; syMetaSave();
+    return syncNow('push');
+  }
+  if (!remote) throw new Error('Ve složce zatím nejsou žádná data.');
+  m.dirty = false; m.unconfirmed = false; syMetaSave(); syBusy = true;
+  try { syStatus = (await syPull(dir, remote, 'konflikt-tento-pocitac')) ? { state: 'ok', pulled: true } : { state: 'waiting' }; }
+  finally { syBusy = false; syEmit(); }
+  return syInfo();
+}
+async function sySetup({ pick, enabled, name }) {
+  const m = syMeta();
+  if (pick) { const r = await dialog.showOpenDialog(win, { title: 'Složka pro synchronizaci (např. ve OneDrive)', properties: ['openDirectory', 'createDirectory'] }); if (r.canceled || !r.filePaths[0]) return syInfo(); m.folder = r.filePaths[0]; m.baseHash = null; m.unconfirmed = false; m.dirty = false; m.enabled = true; }
+  if (typeof enabled === 'boolean') { if (!enabled) syHeartbeat(false); m.enabled = enabled && !!m.folder; }
+  if (name != null) m.name = String(name).trim().slice(0, 40) || m.name;
+  syMetaSave(); syStatus = { state: m.enabled ? 'ok' : 'off' };
+  if (m.enabled) return syncNow(); syEmit(); return syInfo();
+}
+function syStart() { syncNow().catch(() => {}); syTimer = setInterval(() => syncNow().catch(() => {}), 60000); }
+let syQuitDone = false;
+app.on('before-quit', (e) => {
+  const m = syMeta(); if (syQuitDone || !m.enabled || !m.folder) return;
+  e.preventDefault(); syQuitDone = true; clearInterval(syTimer);
+  const end = () => { syHeartbeat(false); app.quit(); };
+  const t = setTimeout(end, 15000);
+  (m.dirty ? syncNow() : Promise.resolve()).catch(() => {}).finally(() => { clearTimeout(t); end(); });
+});
 
 // ---- customer catalog: a folder or Cloudflare Pages ----
 const catOpts = () => ({ ...catalog.DEFAULTS, ...(settings().catalog || {}) });
@@ -592,7 +697,8 @@ async function t212Pages(path, auth, { known, full, max = 60, progress }) {
   return out;
 }
 let t212Running = null;
-async function t212Sync({ full = false } = {}) {
+async function t212Sync(o = {}) { syQuiet++; try { return await t212SyncRun(o); } finally { syQuiet--; } }
+async function t212SyncRun({ full = false } = {}) {
   if (t212Running) return t212Running;
   const job = (async () => {
     const auth = t212Auth(); if (!auth) throw new Error('Nejdřív propoj Trading 212 (API klíč a secret).');
@@ -968,6 +1074,11 @@ function registerIpc() {
   // the API docs may live outside the platform's own pages: open them in the platform's window (its sign-in is there)
   ipcMain.handle('sys:platformDocs', (_, id, url) => { const p = platOf(id); url = String(url || '').trim(); if (!/^https:\/\//i.test(url)) throw new Error('Adresa musí začínat https://');
     const docs = { ...(svc.getSettings(db).platformDocs || {}), [p.id]: url }; svc.setSettings(db, { platformDocs: docs }); openPlatform(p.id, url); return true; });
+  ipcMain.handle('sys:syncInfo', () => syInfo());
+  ipcMain.handle('sys:syncSetup', (_, o) => sySetup(o || {}));
+  ipcMain.handle('sys:syncNow', () => syncNow());
+  ipcMain.handle('sys:syncResolve', (_, which) => syResolve(which === 'mine' ? 'mine' : 'theirs'));
+  ipcMain.handle('sys:syncOpen', () => { const d = syDir(); if (d) shell.openPath(d); return true; });
   ipcMain.handle('sys:asConf', () => asConf());
   ipcMain.handle('sys:asSave', (_, o) => asSave(o || {}));
   ipcMain.handle('sys:asAsk', (_, text, page) => asAsk(text, page));
@@ -1108,10 +1219,10 @@ async function analyzeImport(o) {
 
 app.whenReady().then(() => {
   try { openDb(); } catch (e) { logError('db', e); dialog.showErrorBox(APP_NAME, 'Nepodařilo se otevřít databázi:\n' + e.message); app.exit(1); return; }
-  backupAfterUpdate(); serveFiles(); registerIpc(); createWindow(); applyLogin(); setupUpdates();
+  backupAfterUpdate(); serveFiles(); registerIpc(); createWindow(); applyLogin(); setupUpdates(); syStart();
   if (process.argv.includes('--hidden')) ensureTray();
   setTimeout(tick, 20000); setInterval(tick, 3600000);
-  setTimeout(remindTick, 8000); try { svc.emptyNoteTrash(db, { olderThanDays: 30 }); } catch (_) {}
+  setTimeout(remindTick, 8000); syQuiet++; try { svc.emptyNoteTrash(db, { olderThanDays: 30 }); } catch (_) {} finally { syQuiet--; }
   setInterval(remindTick, 60000);
   setTimeout(catalogTick, 60000); setInterval(catalogTick, 3600000);
 });
@@ -1119,3 +1230,5 @@ app.on('activate', () => showWindow());
 app.on('before-quit', () => { quitting = true; });
 app.on('window-all-closed', () => { if (!settings().background) app.quit(); });
 app.on('will-quit', () => { try { db && db.close(); } catch (_) {} });
+// test hook (two simulated computers in test/sync-sim.js); never set in the app
+if (process.env.MILDA_SYNC_SIM) module.exports = { openDb, syncNow, sySetup, syResolve, syInfo, getDb: () => db };

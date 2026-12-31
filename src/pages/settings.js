@@ -2,7 +2,7 @@
 (function () {
 'use strict';
 const { C, api, $, $$, esc, num, ic, toast, call, sys, modal, formData, onSave, refs, loadRefs } = window.U;
-const TABS = [['general', 'Obecné'], ['backup', 'Zálohy'], ['channels', 'Prodejní kanály'], ['about', 'O aplikaci']];
+const TABS = [['general', 'Obecné'], ['backup', 'Zálohy'], ['sync', 'Synchronizace'], ['channels', 'Prodejní kanály'], ['about', 'O aplikaci']];
 const sw = (name, on, title, sub) => `<label class="switch"><input type="checkbox" data-set="${name}" ${on ? 'checked' : ''}><i></i><span><b>${title}</b><small>${sub}</small></span></label>`;
 const size = (b) => b > 1e6 ? (b / 1e6).toFixed(1).replace('.', ',') + ' MB' : Math.max(1, Math.round(b / 1e3)) + ' kB';
 
@@ -17,6 +17,7 @@ async function render(m, st, extra, alive) {
       ${sw('autoBackup', s.autoBackup, 'Automatická denní záloha', 'Jednou denně uloží kopii dat do složky záloh (drží se posledních 14).')}
       <label class="f" style="max-width:360px;margin-top:10px">Upozornit na vratku, která stojí ve stejném stavu déle než (dní)<input type="number" min="1" max="90" id="stuck" value="${esc(s.returnStuckDays)}"></label>
     </div>`;
+  if (st.tab === 'sync') { const y = await sys('syncInfo').catch(() => ({})); if (!alive()) return; body = window.SyncUI.panel(y); }
   if (st.tab === 'backup') {
     const list = await sys('backups').catch(() => []); if (!alive()) return;
     body = `<div class="panel"><h2>Záloha a obnova</h2><p class="muted">Všechna data jsou v jednom souboru v tvém počítači. Zálohu můžeš uložit kamkoli (třeba na flash disk nebo do OneDrive) a z ní kdykoli obnovit.</p>
@@ -42,6 +43,7 @@ async function render(m, st, extra, alive) {
   $$('[data-set]', m).forEach(c => c.onchange = async () => { await sys('setSettings', { [c.dataset.set]: c.checked }); await loadRefs(); toast('Uloženo'); });
   const stuck = $('#stuck', m); if (stuck) stuck.onchange = async () => { const v = Math.max(1, Math.min(90, Number(stuck.value) || 7)); await sys('setSettings', { returnStuckDays: v }); toast('Uloženo'); };
   const on = (id, fn) => { const e = $(id, m); if (e) e.onclick = fn; };
+  if (st.tab === 'sync') window.SyncUI.wire(m);
   on('#bk', async () => { const f = await sys('backupNow').catch(() => null); if (f) toast('Záloha uložena'); });
   on('#rs', async () => { if (await sys('restore').catch(() => false)) { toast('Data obnovena ze zálohy'); await loadRefs(); rerender(); } });
   on('#bkdir', () => sys('openBackupDir'));
