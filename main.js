@@ -159,13 +159,14 @@ async function syPush(dir) {
   const hash = await SY.hashFile(tmp);
   for (const k of SY.FILE_DIRS) await SY.mirror(sub(k), path.join(dir, k));
   SY.copyAtomic(tmp, path.join(dir, 'data.db')); try { fs.unlinkSync(tmp); } catch (_) {}
-  const prev = SY.readJson(path.join(dir, 'stav.json')) || {}; const rev = (prev.rev || 0) + 1;
+  const prev = SY.readRemote(dir) || {}; const rev = (prev.rev || 0) + 1;
   SY.writeAtomic(path.join(dir, 'stav.json'), JSON.stringify({ rev, hash, at: new Date().toISOString(), device: m.id, deviceName: m.name, version: app.getVersion(), schema: MIGRATIONS.length }, null, 1));
+  SY.dropCopies(dir);
   Object.assign(m, { baseHash: hash, pushedRev: rev, dirty: false, unconfirmed: true, lastAt: new Date().toISOString(), lastWhat: 'Odesláno do složky' }); syMetaSave(); syLog(`Odesláno do složky (verze dat ${rev})`);
 }
 // takes the other computer's data from the folder (this computer's keys and preferences stay)
 async function syPull(dir, remote, why = 'pred-synchronizaci') {
-  const src = path.join(dir, 'data.db');
+  const src = remote.dataFile || path.join(dir, 'data.db');
   if (!fs.existsSync(src) || await SY.hashFile(src) !== remote.hash) { syLog('Čekám, až cloud dokopíruje data z druhého počítače'); return false; } // the cloud is still copying it, next round
   const tmp = path.join(app.getPath('temp'), `milda-pull-${process.pid}.db`); fs.copyFileSync(src, tmp);
   const t = new Db(tmp); try { t.get('SELECT COUNT(*) AS n FROM products'); } finally { t.close(); }
@@ -186,7 +187,7 @@ async function syncNow(force) {
   try {
     if (!fs.existsSync(m.folder)) { if (syStatus.state !== 'error') syLog('Složka pro synchronizaci není dostupná'); syStatus = { state: 'error', error: 'Složka pro synchronizaci není dostupná (běží Google Drive / OneDrive?).' }; return syInfo(); }
     fs.mkdirSync(dir, { recursive: true }); syHeartbeat(true);
-    const remote = SY.readJson(path.join(dir, 'stav.json'));
+    const remote = SY.readRemote(dir);
     if (remote && m.unconfirmed && remote.hash === m.baseHash) { m.unconfirmed = false; syMetaSave(); }
     const what = force || SY.decide({ meta: m, remote, dirty: m.dirty, schema: MIGRATIONS.length });
     if (what === 'push') { await syPush(dir); syStatus = { state: 'ok' }; }
@@ -201,9 +202,9 @@ async function syncNow(force) {
 // the person decides after a clash: 'mine' sends this computer's data, 'theirs' takes the folder's; the losing side is kept as a backup
 async function syResolve(which) {
   const m = syMeta(), dir = syDir(); if (!dir) throw new Error('Synchronizace není zapnutá.');
-  const remote = SY.readJson(path.join(dir, 'stav.json'));
+  const remote = SY.readRemote(dir);
   if (which === 'mine') {
-    if (remote && fs.existsSync(path.join(dir, 'data.db'))) try { fs.copyFileSync(path.join(dir, 'data.db'), path.join(backupDir(), `konflikt-${String(remote.deviceName || 'druhy').replace(/[^\w-]+/g, '_')}_${stamp()}.db`)); } catch (_) {}
+    if (remote && fs.existsSync(remote.dataFile)) try { fs.copyFileSync(remote.dataFile, path.join(backupDir(), `konflikt-${String(remote.deviceName || 'druhy').replace(/[^\w-]+/g, '_')}_${stamp()}.db`)); } catch (_) {}
     m.baseHash = remote ? remote.hash : m.baseHash; m.unconfirmed = false; m.dirty = true; syMetaSave();
     return syncNow('push');
   }

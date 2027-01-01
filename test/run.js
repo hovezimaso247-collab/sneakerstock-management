@@ -887,6 +887,11 @@ const throwsMsg = (fn, re) => assert.throws(fn, (e) => re.test(e.message));
     const ds = Y.devices(tmp, 'me'); assert.equal(ds.length, 1); assert.equal(ds[0].online, true); assert.equal(Y.devices(tmp, 'me', Date.now() + 600000)[0].online, false);
     // a write hook only fires for real changes
     const h = new Db(':memory:'); S._seed(h); const seen = []; h.onWrite = (q) => seen.push(Y.tableOf(q)); S.saveNote(h, { body: 'Ahoj' }); assert.ok(seen.includes('notes'));
-    fs.rmSync(tmp, { recursive: true, force: true }); ok('synchronizace: rozhodování, klíče zůstávají v počítači, fotky oběma směry, druhý počítač'); }
+    const rd = path.join(tmp, 'rr'); fs.mkdirSync(rd);
+    fs.writeFileSync(path.join(rd, 'stav.json'), JSON.stringify({ rev: 17, hash: 'a', at: '2027-01-01T20:27:00Z', deviceName: 'PC' })); fs.writeFileSync(path.join(rd, 'data.db'), 'A');
+    fs.writeFileSync(path.join(rd, 'stav-NOTEBOOK.json'), JSON.stringify({ rev: 18, hash: 'b', at: '2027-01-01T20:28:00Z', deviceName: 'NOTEBOOK' })); fs.writeFileSync(path.join(rd, 'data-NOTEBOOK.db'), 'B');
+    const rr = Y.readRemote(rd); assert.equal(rr.deviceName, 'NOTEBOOK'); assert.ok(rr.dataFile.endsWith('data-NOTEBOOK.db')); assert.equal(rr.copies.length, 2);
+    Y.dropCopies(rd); assert.deepEqual(fs.readdirSync(rd).sort(), ['data.db', 'stav.json']); assert.equal(Y.readRemote(path.join(tmp, 'nic')), null);
+    fs.rmSync(tmp, { recursive: true, force: true }); ok('synchronizace: dvojí kopie od cloudu; rozhodování, klíče zůstávají v počítači, fotky oběma směry, druhý počítač'); }
   console.log(`\nVšechny testy importu prošly`);
 })().catch(e => { console.error(e); process.exit(1); });
