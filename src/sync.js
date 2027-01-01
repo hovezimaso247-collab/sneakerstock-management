@@ -28,6 +28,8 @@ function panel(y) {
       : `<button class="btn primary" id="sy-pick">Vybrat složku a zapnout…</button>`}</div>
     ${(y.log || []).length ? `<h3 style="margin-top:16px">Co se dělo</h3><div class="sync-log">${y.log.slice(0, 12).map(l => `<div><span class="muted">${when(l.at)}</span> ${esc(l.text)}</div>`).join('')}</div>` : ''}
     <label class="f" style="max-width:320px;margin-top:14px">Název tohoto počítače<input type="text" id="sy-name" value="${esc(y.name || '')}" maxlength="40"></label>
+    ${y.enabled && y.folder ? (!others.length ? `<p class="warn small" style="margin-top:12px">Druhý počítač se do této složky zatím neozval. Na notebooku musí běžet aplikace, OneDrive (nebo jiný cloud) musí synchronizovat a v aplikaci musí být vybraná stejná složka: <b>${esc(y.folder)}</b></p>`
+      : others.every(o => Date.now() - Date.parse(o.at || 0) > 6 * 3600e3) ? `<p class="warn small" style="margin-top:12px">Druhý počítač se do složky neozval od ${when(others.map(o => o.at).sort().pop())}. Zkontroluj na něm, že běží aplikace a že cloud synchronizuje (ikona mráčku vpravo dole bez chyby).</p>` : '') : ''}
     ${others.length ? `<h3 style="margin-top:16px">Další počítače</h3><div class="list">${others.map(o => `<div class="li"><span class="sp">${esc(o.name)}</span><span class="small ${o.online ? 'up' : 'muted'}">${o.online ? '● aplikace je otevřená' : 'naposledy ' + when(o.at)}</span><span class="muted small">verze ${esc(o.version || '?')}</span></div>`).join('')}</div>` : ''}
   </div>
   <div class="panel" style="margin-top:14px"><h2>Jak to nastavit</h2><ol class="small" style="line-height:1.7;padding-left:18px">

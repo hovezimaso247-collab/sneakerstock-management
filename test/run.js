@@ -858,6 +858,7 @@ const throwsMsg = (fn, re) => assert.throws(fn, (e) => re.test(e.message));
     ok('prodej: ručně napsaný odběratel se uloží a příště se nabídne'); }
   // ---- synchronisation between computers ----
   { const Y = require('../lib/sync'); const fs = require('fs'), os = require('os'), path = require('path');
+    { const P = require('path'); const b = P.join('C:', 'OneDrive', 'MSM'); assert.equal(Y.baseFolder(P.join(b, Y.SUBDIR, Y.SUBDIR)), b); assert.equal(Y.baseFolder(b), b); assert.equal(Y.baseFolder(P.join(b, Y.SUBDIR) + P.sep), b); }
     assert.equal(Y.tableOf('INSERT OR REPLACE INTO inv_prices (a) VALUES (1)'), 'inv_prices'); assert.equal(Y.tableOf('  UPDATE sales SET x=1'), 'sales'); assert.equal(Y.tableOf('DELETE FROM items WHERE id=1'), 'items');
     assert.equal(Y.counts('UPDATE sales SET packed=1'), true); assert.equal(Y.counts('INSERT INTO activity (a) VALUES (1)'), false); assert.equal(Y.counts("INSERT INTO settings (key) VALUES ('x')"), false);
     // decisions

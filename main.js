@@ -129,7 +129,12 @@ let syLastRun = 0;
 let syQuiet = 0; // > 0 while an automatic job writes data the other computer fetches by itself (Trading 212)
 let sy = null, syBusy = false, syTimer = null, syPushTimer = null, syStatus = { state: 'off' };
 function syMeta() {
-  if (!sy) { sy = SY.readJson(syncFile()) || {}; if (!sy.id) { sy.id = require('crypto').randomUUID(); sy.name = require('os').hostname(); syMetaSave(); } }
+  if (!sy) {
+    sy = SY.readJson(syncFile()) || {}; if (!sy.id) { sy.id = require('crypto').randomUUID(); sy.name = require('os').hostname(); syMetaSave(); }
+    // a folder picked one level too deep (the app's own sync folder) is fixed, so both computers end up in the same place
+    const fixed = sy.folder ? SY.baseFolder(sy.folder) : sy.folder;
+    if (fixed !== sy.folder) { sy.folder = fixed; sy.baseHash = null; sy.unconfirmed = false; syMetaSave(); }
+  }
   return sy;
 }
 function syMetaSave() { try { SY.writeAtomic(syncFile(), JSON.stringify(sy, null, 1)); } catch (e) { logError('sync-meta', e); } }
@@ -138,7 +143,7 @@ function syncTouched() { const m = syMeta(); if (!m.folder || !m.enabled) return
 function syInfo() {
   const m = syMeta(), dir = syDir();
   let others = []; try { others = dir ? SY.devices(dir, m.id) : []; } catch (_) {}
-  return { enabled: !!m.enabled, folder: m.folder || '', name: m.name, dirty: !!m.dirty, lastAt: m.lastAt || null, lastWhat: m.lastWhat || '', log: m.log || [], ...syStatus, others };
+  return { enabled: !!m.enabled, folder: m.folder || '', dir: dir || '', name: m.name, dirty: !!m.dirty, lastAt: m.lastAt || null, lastWhat: m.lastWhat || '', log: m.log || [], ...syStatus, others };
 }
 function syLog(text) { const m = syMeta(); m.log = [{ at: new Date().toISOString(), text }, ...(m.log || [])].slice(0, 30); syMetaSave(); }
 function syEmit() { send('sync:status', syInfo()); }
@@ -210,7 +215,7 @@ async function syResolve(which) {
 }
 async function sySetup({ pick, enabled, name }) {
   const m = syMeta();
-  if (pick) { const r = await dialog.showOpenDialog(win, { title: 'Složka pro synchronizaci (např. ve OneDrive)', properties: ['openDirectory', 'createDirectory'] }); if (r.canceled || !r.filePaths[0]) return syInfo(); m.folder = r.filePaths[0]; m.baseHash = null; m.unconfirmed = false; m.dirty = false; m.enabled = true; }
+  if (pick) { const r = await dialog.showOpenDialog(win, { title: 'Složka pro synchronizaci (např. ve OneDrive)', properties: ['openDirectory', 'createDirectory'] }); if (r.canceled || !r.filePaths[0]) return syInfo(); m.folder = SY.baseFolder(r.filePaths[0]); m.baseHash = null; m.unconfirmed = false; m.dirty = false; m.enabled = true; }
   if (typeof enabled === 'boolean') { if (!enabled) syHeartbeat(false); m.enabled = enabled && !!m.folder; }
   if (name != null) m.name = String(name).trim().slice(0, 40) || m.name;
   syMetaSave(); syStatus = { state: m.enabled ? 'ok' : 'off' };
