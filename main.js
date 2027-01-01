@@ -47,6 +47,8 @@ function createWindow() {
   });
   win.loadFile(path.join(__dirname, 'src', 'index.html'));
   win.once('ready-to-show', () => { if (!process.argv.includes('--hidden')) win.show(); });
+  // sitting down at the computer: look for the other computer's changes right away
+  win.on('focus', () => { if (Date.now() - syLastRun > 15000) syncNow().catch(() => {}); });
   // closing the window keeps the app in the tray (so reminders still arrive), unless turned off in Settings
   win.on('close', (e) => {
     if (quitting || !settings().background) return;
@@ -123,6 +125,7 @@ function restoreFrom(file) {
 const SY = require('./lib/sync');
 const { MIGRATIONS } = require('./lib/db');
 const syncFile = () => path.join(dataDir(), 'synchronizace.json');
+let syLastRun = 0;
 let syQuiet = 0; // > 0 while an automatic job writes data the other computer fetches by itself (Trading 212)
 let sy = null, syBusy = false, syTimer = null, syPushTimer = null, syStatus = { state: 'off' };
 function syMeta() {
@@ -131,12 +134,13 @@ function syMeta() {
 }
 function syMetaSave() { try { SY.writeAtomic(syncFile(), JSON.stringify(sy, null, 1)); } catch (e) { logError('sync-meta', e); } }
 const syDir = () => { const m = syMeta(); return m.folder ? path.join(m.folder, SY.SUBDIR) : null; };
-function syncTouched() { const m = syMeta(); if (!m.folder || !m.enabled) return; if (!m.dirty) { m.dirty = true; syMetaSave(); } clearTimeout(syPushTimer); syPushTimer = setTimeout(() => syncNow().catch(() => {}), 20000); }
+function syncTouched() { const m = syMeta(); if (!m.folder || !m.enabled) return; if (!m.dirty) { m.dirty = true; syMetaSave(); } clearTimeout(syPushTimer); syPushTimer = setTimeout(() => syncNow().catch(() => {}), 5000); }
 function syInfo() {
   const m = syMeta(), dir = syDir();
   let others = []; try { others = dir ? SY.devices(dir, m.id) : []; } catch (_) {}
-  return { enabled: !!m.enabled, folder: m.folder || '', name: m.name, dirty: !!m.dirty, lastAt: m.lastAt || null, lastWhat: m.lastWhat || '', ...syStatus, others };
+  return { enabled: !!m.enabled, folder: m.folder || '', name: m.name, dirty: !!m.dirty, lastAt: m.lastAt || null, lastWhat: m.lastWhat || '', log: m.log || [], ...syStatus, others };
 }
+function syLog(text) { const m = syMeta(); m.log = [{ at: new Date().toISOString(), text }, ...(m.log || [])].slice(0, 30); syMetaSave(); }
 function syEmit() { send('sync:status', syInfo()); }
 function syHeartbeat(open = true) {
   const dir = syDir(); if (!dir || !syMeta().enabled) return;
@@ -152,12 +156,12 @@ async function syPush(dir) {
   SY.copyAtomic(tmp, path.join(dir, 'data.db')); try { fs.unlinkSync(tmp); } catch (_) {}
   const prev = SY.readJson(path.join(dir, 'stav.json')) || {}; const rev = (prev.rev || 0) + 1;
   SY.writeAtomic(path.join(dir, 'stav.json'), JSON.stringify({ rev, hash, at: new Date().toISOString(), device: m.id, deviceName: m.name, version: app.getVersion(), schema: MIGRATIONS.length }, null, 1));
-  Object.assign(m, { baseHash: hash, pushedRev: rev, dirty: false, unconfirmed: true, lastAt: new Date().toISOString(), lastWhat: 'Odesláno do složky' }); syMetaSave();
+  Object.assign(m, { baseHash: hash, pushedRev: rev, dirty: false, unconfirmed: true, lastAt: new Date().toISOString(), lastWhat: 'Odesláno do složky' }); syMetaSave(); syLog(`Odesláno do složky (verze dat ${rev})`);
 }
 // takes the other computer's data from the folder (this computer's keys and preferences stay)
 async function syPull(dir, remote, why = 'pred-synchronizaci') {
   const src = path.join(dir, 'data.db');
-  if (!fs.existsSync(src) || await SY.hashFile(src) !== remote.hash) return false; // the cloud is still copying it, next round
+  if (!fs.existsSync(src) || await SY.hashFile(src) !== remote.hash) { syLog('Čekám, až cloud dokopíruje data z druhého počítače'); return false; } // the cloud is still copying it, next round
   const tmp = path.join(app.getPath('temp'), `milda-pull-${process.pid}.db`); fs.copyFileSync(src, tmp);
   const t = new Db(tmp); try { t.get('SELECT COUNT(*) AS n FROM products'); } finally { t.close(); }
   for (const k of SY.FILE_DIRS) await SY.mirror(path.join(dir, k), sub(k));
@@ -168,14 +172,14 @@ async function syPull(dir, remote, why = 'pred-synchronizaci') {
   fs.copyFileSync(tmp, target); try { fs.unlinkSync(tmp); } catch (_) {}
   openDb(); const w = db.onWrite; db.onWrite = null; try { SY.putLocalPart(db, keep); } finally { db.onWrite = w; }
   const m = syMeta(); Object.assign(m, { baseHash: remote.hash, dirty: false, unconfirmed: false, lastAt: new Date().toISOString(), lastWhat: `Načteno z ${remote.deviceName || 'druhého počítače'}` }); syMetaSave();
-  svc.addLog(db, 'aplikace', `Synchronizace: načtena data z ${remote.deviceName || 'druhého počítače'}`);
+  svc.addLog(db, 'aplikace', `Synchronizace: načtena data z ${remote.deviceName || 'druhého počítače'}`); syLog(`Načteno z ${remote.deviceName || 'druhého počítače'} (verze dat ${remote.rev})`);
   send('data:changed', { what: 'all' }); return true;
 }
 async function syncNow(force) {
   const m = syMeta(), dir = syDir(); if (!dir || !m.enabled || syBusy || !db) return syInfo();
-  syBusy = true; clearTimeout(syPushTimer);
+  syBusy = true; syLastRun = Date.now(); clearTimeout(syPushTimer);
   try {
-    if (!fs.existsSync(m.folder)) { syStatus = { state: 'error', error: 'Složka pro synchronizaci není dostupná (odpojený disk nebo cloud?).' }; return syInfo(); }
+    if (!fs.existsSync(m.folder)) { if (syStatus.state !== 'error') syLog('Složka pro synchronizaci není dostupná'); syStatus = { state: 'error', error: 'Složka pro synchronizaci není dostupná (běží Google Drive / OneDrive?).' }; return syInfo(); }
     fs.mkdirSync(dir, { recursive: true }); syHeartbeat(true);
     const remote = SY.readJson(path.join(dir, 'stav.json'));
     if (remote && m.unconfirmed && remote.hash === m.baseHash) { m.unconfirmed = false; syMetaSave(); }
@@ -183,9 +187,9 @@ async function syncNow(force) {
     if (what === 'push') { await syPush(dir); syStatus = { state: 'ok' }; }
     else if (what === 'pull') { syStatus = (await syPull(dir, remote)) ? { state: 'ok', pulled: true } : { state: 'waiting' }; }
     else if (what === 'newer-app') syStatus = { state: 'newer-app', other: remote.deviceName, otherVersion: remote.version };
-    else if (what === 'first' || what === 'conflict') syStatus = { state: what, other: remote.deviceName, otherAt: remote.at };
+    else if (what === 'first' || what === 'conflict') { if (syStatus.state !== what) syLog(what === 'conflict' ? `Data se změnila tady i na ${remote.deviceName || 'druhém počítači'} – čeká na tvoje rozhodnutí` : `Ve složce jsou data z ${remote.deviceName || 'druhého počítače'} – čeká na tvoje rozhodnutí`); syStatus = { state: what, other: remote.deviceName, otherAt: remote.at }; }
     else syStatus = { state: 'ok' };
-  } catch (e) { logError('sync', e); syStatus = { state: 'error', error: e.message || String(e) }; }
+  } catch (e) { logError('sync', e); if (syStatus.error !== (e.message || String(e))) syLog('Chyba: ' + (e.message || String(e))); syStatus = { state: 'error', error: e.message || String(e) }; }
   finally { syBusy = false; syEmit(); }
   return syInfo();
 }
@@ -212,7 +216,12 @@ async function sySetup({ pick, enabled, name }) {
   syMetaSave(); syStatus = { state: m.enabled ? 'ok' : 'off' };
   if (m.enabled) return syncNow(); syEmit(); return syInfo();
 }
-function syStart() { syncNow().catch(() => {}); syTimer = setInterval(() => syncNow().catch(() => {}), 60000); }
+function syStart() {
+  syncNow().catch(() => {}); syTimer = setInterval(() => syncNow().catch(() => {}), 60000);
+  // after sleep (notebook lid) send what waits and fetch what came
+  require('electron').powerMonitor.on('resume', () => setTimeout(() => syncNow().catch(() => {}), 8000));
+  require('electron').powerMonitor.on('suspend', () => { if (syMeta().dirty) syncNow().catch(() => {}); });
+}
 let syQuitDone = false;
 app.on('before-quit', (e) => {
   const m = syMeta(); if (syQuitDone || !m.enabled || !m.folder) return;
@@ -803,7 +812,7 @@ async function platformStatus() {
 function remindTick() {
   try {
     const due = svc.dueReminders(db); if (!due.length) return;
-    svc.markRemindersNotified(db, due.map(r => ({ id: r.id, when: r.when })));
+    syQuiet++; try { svc.markRemindersNotified(db, due.map(r => ({ id: r.id, when: r.when }))); } finally { syQuiet--; }
     const head = (r) => r.when === 'week' ? `Za týden (${C.fmtDate(r.date)})` : r.when === 'day' ? 'Zítra' : 'Dnes';
     const line = (r) => `${r.time ? r.time + ' ' : ''}${r.title}`;
     if (due.length === 1) notify(`${head(due[0])}: připomínka`, line(due[0]) + (due[0].note ? '\n' + due[0].note : ''), { page: 'calendar', date: due[0].date });

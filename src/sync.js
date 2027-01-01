@@ -26,6 +26,7 @@ function panel(y) {
     <div class="row" style="margin-top:12px">${y.folder
       ? `<button class="btn primary" id="sy-now">Synchronizovat teď</button><button class="btn" id="sy-pick">Změnit složku…</button><button class="btn ghost" id="sy-open">Otevřít složku</button><span class="sp"></span><label class="check"><input type="checkbox" id="sy-on" ${y.enabled ? 'checked' : ''}> Zapnuto</label>`
       : `<button class="btn primary" id="sy-pick">Vybrat složku a zapnout…</button>`}</div>
+    ${(y.log || []).length ? `<h3 style="margin-top:16px">Co se dělo</h3><div class="sync-log">${y.log.slice(0, 12).map(l => `<div><span class="muted">${when(l.at)}</span> ${esc(l.text)}</div>`).join('')}</div>` : ''}
     <label class="f" style="max-width:320px;margin-top:14px">Název tohoto počítače<input type="text" id="sy-name" value="${esc(y.name || '')}" maxlength="40"></label>
     ${others.length ? `<h3 style="margin-top:16px">Další počítače</h3><div class="list">${others.map(o => `<div class="li"><span class="sp">${esc(o.name)}</span><span class="small ${o.online ? 'up' : 'muted'}">${o.online ? '● aplikace je otevřená' : 'naposledy ' + when(o.at)}</span><span class="muted small">verze ${esc(o.version || '?')}</span></div>`).join('')}</div>` : ''}
   </div>
@@ -38,7 +39,7 @@ function panel(y) {
 }
 function wire(m) {
   const on = (id, fn) => { const e = $(id, m); if (e) e.onclick = fn; };
-  const run = async (p) => { try { last = await p; draw(); window.App.refresh(); } catch (e) { toast(String(e.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, ''), true); } };
+  const run = async (p) => { try { last = await p; draw(); chip(); window.App.refresh(); } catch (e) { toast(String(e.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, ''), true); } };
   on('#sy-pick', () => run(sys('syncSetup', { pick: true })));
   on('#sy-now', () => run(sys('syncNow')).then(() => toast('Synchronizace proběhla')));
   on('#sy-open', () => sys('syncOpen'));
@@ -63,7 +64,16 @@ function draw() {
     try { last = await sys('syncResolve', which); toast('Hotovo, data jsou sjednocená'); draw(); window.App.refresh(); } catch (e) { toast(String(e.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, ''), true); }
   });
 }
-window.api.on('sync:status', (y) => { last = y; draw(); if (y.pulled) toast(`Načtena novější data z druhého počítače`); });
-sys('syncInfo').then(y => { last = y; draw(); }).catch(() => {});
+// small status under the logo: is everything across, or does something wait
+function chip() {
+  const el = document.getElementById('sync-chip'); if (!el) return; const y = last;
+  if (!y || !y.enabled) { el.hidden = true; return; } el.hidden = false;
+  const t = y.lastAt ? new Date(y.lastAt).toLocaleTimeString('cs-CZ', { hour: '2-digit', minute: '2-digit' }) : '';
+  const [cls, txt] = y.state === 'error' ? ['bad', 'Synchronizace: chyba'] : y.state === 'conflict' || y.state === 'first' ? ['bad', 'Synchronizace čeká na tebe'] : y.state === 'newer-app' ? ['warn', 'Aktualizuj aplikaci'] : y.state === 'waiting' ? ['warn', 'Čekám na cloud…'] : y.dirty ? ['warn', 'Odesílám změny…'] : ['ok', `Synchronizováno${t ? ' ' + t : ''}`];
+  el.className = 'sync-chip ' + cls; el.textContent = '⟳ ' + txt; el.title = y.error || 'Nastavení → Synchronizace';
+  el.onclick = () => { window.App.go('settings'); setTimeout(() => { const b = document.querySelector('[data-tab=sync]'); if (b) b.click(); }, 50); };
+}
+window.api.on('sync:status', (y) => { last = y; draw(); chip(); if (y.pulled) toast(`Načtena novější data z druhého počítače`); });
+sys('syncInfo').then(y => { last = y; draw(); chip(); }).catch(() => {});
 window.SyncUI = { panel, wire };
 })();
